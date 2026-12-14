@@ -76,6 +76,14 @@ describe('EnvironmentManager', () => {
     expect(api.env.save).toHaveBeenCalled();
   });
 
+  it('selects the new environment before its save finishes', () => {
+    // Regression: typing straight after "New" renamed the previous environment on slow machines.
+    api.env.save.mockReturnValue(new Promise(() => undefined));
+    render(<EnvironmentManager />);
+    fireEvent.click(screen.getByTestId('env-new'));
+    expect(screen.getByTestId('env-name')).toHaveProperty('value', 'Environment 3');
+  });
+
   it('deletes after confirmation and selects another environment', async () => {
     render(<EnvironmentManager />);
     fireEvent.click(screen.getByTestId('env-delete'));

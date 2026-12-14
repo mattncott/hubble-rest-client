@@ -293,12 +293,6 @@ describe('environments and settings', () => {
     resetStores();
   });
 
-  it('creates an environment and saves it', async () => {
-    const env = await ws().createEnvironment('Dev');
-    expect(ws().environments).toEqual([env]);
-    expect(api.env.save).toHaveBeenCalledWith(env);
-  });
-
   it('debounces environment saves and writes only the latest version', async () => {
     const env = makeEnvironment({ name: 'a' });
     await ws().saveEnvironment(env, true);

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Environment, Id } from '../../../shared/models';
+import { newId } from '../../../shared/tree';
 import { useTabs } from '../../stores/tabs-store';
 import { tokenValue } from '../../themes/apply-theme';
 import { useUi } from '../../stores/ui-store';
@@ -34,8 +35,14 @@ export function EnvironmentManager({
   };
 
   const create = async (): Promise<void> => {
-    const created = await store.createEnvironment(`Environment ${environments.length + 1}`);
-    setSelected(created.id);
+    const env: Environment = {
+      id: newId(),
+      name: `Environment ${environments.length + 1}`,
+      variables: [],
+    };
+    // Select before saving: typing straight after "New" must edit the new environment.
+    setSelected(env.id);
+    await store.saveEnvironment(env);
   };
 
   const remove = async (target: Environment): Promise<void> => {

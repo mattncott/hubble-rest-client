@@ -37,6 +37,6 @@ linux:
   synopsis: Desktop REST client
 publish:
   provider: github
-  owner: CHANGE_ME # TODO(user): set to the GitHub user or organisation that owns the repository
+  owner: mattncott
   repo: hubble-rest-client
   releaseType: release

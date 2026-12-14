@@ -54,7 +54,6 @@ interface WorkspaceState {
   /** Writes pending changes now (Ctrl+S, and before a send). */
   flush: (projectId?: Id) => Promise<void>;
 
-  createEnvironment: (name: string) => Promise<Environment>;
   /** Saves now; `debounce` batches rapid edits (typing in the variables table). */
   saveEnvironment: (env: Environment, debounce?: boolean) => Promise<void>;
   deleteEnvironment: (id: Id) => Promise<void>;
@@ -294,12 +293,6 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
         ...ids.filter((id) => saveTimers.has(id)).map(save),
         ...envs.map((e) => get().saveEnvironment(e)),
       ]);
-    },
-
-    async createEnvironment(name) {
-      const env: Environment = { id: newId(), name, variables: [] };
-      await get().saveEnvironment(env);
-      return env;
     },
 
     async saveEnvironment(env, debounce = false) {

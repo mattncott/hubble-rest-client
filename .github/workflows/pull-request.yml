@@ -1,4 +1,5 @@
-# The one workflow for pull requests: quality gates, CodeQL and the PR title check.
+# The one workflow for pull requests: quality gates, CodeQL, a release build (not published),
+# the PR title check, and auto-merge for Dependabot updates.
 # Branch protection on main requires these jobs (README "After git init").
 name: pull request
 
@@ -22,6 +23,34 @@ jobs:
   codeql:
     uses: ./.github/workflows/_codeql.yml
 
+  # Decides whether this PR can affect the installers: dependencies, electron-builder or
+  # build config, icons, or the packaging/release workflows. Errs towards building.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      packaging: ${{ steps.diff.outputs.packaging }}
+    steps:
+      - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          PACKAGING_PATHS: '^(package(-lock)?\.json|electron-builder\.yml|electron\.vite\.config\.ts|resources/|\.github/(workflows/(_package|release)\.yml|actions/setup/))'
+        run: |
+          if ! files=$(gh pr diff "$PR" --name-only -R "$GITHUB_REPOSITORY"); then
+            echo "packaging=true" >> "$GITHUB_OUTPUT" # diff unavailable (e.g. too large): build
+          elif grep -qE "$PACKAGING_PATHS" <<< "$files"; then
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "packaging=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Builds the installers exactly as a release would, but never publishes: they are
+  # attached to this run as artifacts (installers-Windows, installers-Linux) for 7 days.
+  package:
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
+    uses: ./.github/workflows/_package.yml
+
   # PRs are squash-merged with the PR title as the commit message, so the title is what
   # release-please reads. Dependabot's titles ("Bump …") are not ours to fix, so skip them.
   pr-title:
@@ -37,3 +66,18 @@ jobs:
         # Reads the current title (not the event's), so after fixing a title just re-run
         # this job.
         run: gh pr view "$PR" --json title --jq .title | npx --no -- commitlint
+
+  # Merges Dependabot's updates (any semver level) once every check has passed.
+  dependabot-merge:
+    needs: [checks, codeql, package]
+    # package may be skipped (no packaging changes); merge unless something failed.
+    if: ${{ !failure() && !cancelled() && github.event.pull_request.user.login == 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Squash-merge
+        env:
+          # A PAT (the RELEASE_PLEASE_TOKEN, also saved as a Dependabot secret): a merge made
+          # with GITHUB_TOKEN would not start the main workflow (checks + release-please).
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --squash --delete-branch "$PR_URL"

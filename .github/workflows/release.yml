@@ -1,6 +1,7 @@
 # The one workflow for releasing: builds the installers and uploads them to the GitHub
 # release that release-please created (architecture.md §7). Can also be run by hand for an
 # existing tag (Actions → release → Run workflow), e.g. to re-upload a failed platform.
+# The build itself lives in _package.yml, which every pull request also runs (unpublished).
 name: release
 
 on:
@@ -16,22 +17,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            dist: dist:win
-          - os: ubuntu-latest
-            dist: dist:linux
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
-      - uses: ./.github/actions/setup
-      - name: Build and publish installers
-        run: npm run ${{ matrix.dist }} -- --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  package:
+    uses: ./.github/workflows/_package.yml
+    with:
+      ref: ${{ github.event.release.tag_name || inputs.tag }}
+      publish: true

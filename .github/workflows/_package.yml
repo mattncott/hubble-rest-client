@@ -1,0 +1,51 @@
+# Reusable: build the installers exactly as a release does (same steps, same action versions,
+# same electron-builder config). Pull requests call it with publish: false and get the
+# installers as workflow artifacts; release.yml calls it with publish: true to upload them to
+# the GitHub release.
+name: package
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to build (defaults to the triggering commit)
+        type: string
+        default: ''
+      publish:
+        description: Upload to the GitHub release (true) or keep as workflow artifacts (false)
+        type: boolean
+        default: false
+
+# No permissions block: inherit the caller's (read for PRs, contents: write for release.yml).
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            dist: dist:win
+          - os: ubuntu-latest
+            dist: dist:linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/setup
+      - name: Build installers
+        run: npm run ${{ matrix.dist }} -- --publish ${{ inputs.publish && 'always' || 'never' }}
+        env:
+          GH_TOKEN: ${{ inputs.publish && github.token || '' }}
+      - if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ runner.os }}
+          path: |
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+            dist/latest*.yml
+          retention-days: 7
+          if-no-files-found: error

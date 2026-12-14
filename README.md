@@ -84,20 +84,26 @@ Versions follow semver, with `package.json` as the single source of truth.
 3. Merging the release PR tags `vX.Y.Z` and creates the GitHub release. That starts the
    `release` workflow, which builds the Windows and Linux installers and uploads them to the
    release. To rebuild a tag by hand: Actions → release → Run workflow.
-
-GitHub Actions layout (`.github/`):
-
-| File                         | Runs on                         | Does                                      |
-| ---------------------------- | ------------------------------- | ----------------------------------------- |
-| `workflows/pull-request.yml` | every pull request              | `checks`, `codeql`, `pr-title`            |
-| `workflows/main.yml`         | push to `main`, weekly          | `checks`, `codeql`, then `release-please` |
-| `workflows/release.yml`      | a published release, or by hand | build and upload installers               |
-| `workflows/_checks.yml`      | reusable                        | static, arch, test, e2e                   |
-| `workflows/_codeql.yml`      | reusable                        | CodeQL analysis                           |
-| `actions/setup/action.yml`   | reusable step                   | Node 24 + `npm ci`                        |
-
 4. Installed apps check GitHub Releases 10 seconds after launch and then every 4 hours,
    download updates in the background and offer **Restart to update**. Automatic checks can be
    turned off in Settings.
 
 Builds are not code-signed yet, so Windows SmartScreen warns on first install.
+
+GitHub Actions layout (`.github/`):
+
+| File                         | Runs on                         | Does                                                                                             |
+| ---------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `workflows/pull-request.yml` | every pull request              | `checks`, `codeql`, `package` (only when packaging files change), `pr-title`, `dependabot-merge` |
+| `workflows/main.yml`         | push to `main`, weekly          | `checks`, `codeql`, then `release-please`                                                        |
+| `workflows/release.yml`      | a published release, or by hand | `package` with publishing on                                                                     |
+| `workflows/_checks.yml`      | reusable                        | static, arch, test, e2e                                                                          |
+| `workflows/_codeql.yml`      | reusable                        | CodeQL analysis                                                                                  |
+| `workflows/_package.yml`     | reusable                        | build installers; PRs keep them as artifacts, releases upload them                               |
+| `actions/setup/action.yml`   | reusable step                   | Node 24 + `npm ci`                                                                               |
+
+Dependabot PRs (patch, minor and major) are squash-merged automatically once every check
+passes. The merge uses the `RELEASE_PLEASE_TOKEN` PAT so the
+`main` workflow runs afterwards. Workflows started by Dependabot can only read **Dependabot**
+secrets, so save the same token under Settings → Secrets and variables → Dependabot too, and
+give it **Workflows: Read and write** so it can merge `ci:` updates to `.github/workflows`.

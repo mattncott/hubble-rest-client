@@ -11,7 +11,7 @@ updates:
       lint:
         patterns: ['eslint*', '@eslint/*', 'typescript-eslint', 'prettier']
     commit-message:
-      prefix: chore
+      prefix: fix
       include: scope
   - package-ecosystem: github-actions
     directory: /

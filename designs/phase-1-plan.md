@@ -65,7 +65,7 @@ package.json  electron.vite.config.ts  electron-builder.yml  tsconfig*.json
 eslint.config.js  .prettierrc  commitlint.config.js  release-please-config.json  .release-please-manifest.json
 .github/workflows/{ci.yml,codeql.yml,release.yml}  .github/dependabot.yml  .github/pull_request_template.md
 README.md  CHANGELOG.md
-resources/            # icon.png / icon.ico
+resources/            # icon.png (>= 256x256, .ico generated at build) / icon.svg
 src/
   shared/  models.ts  ipc-contract.ts  schemas.ts (zod)  constants.ts
   main/    index.ts  composition-root.ts  ipc.ts  window.ts

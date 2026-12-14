@@ -1,7 +1,7 @@
 {
   "name": "hubble-rest-client",
   "productName": "Hubble Rest Client",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A desktop REST client.",
   "license": "MIT",
   "author": "Hubble",

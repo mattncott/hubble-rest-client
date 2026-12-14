@@ -13,7 +13,7 @@ win:
   target:
     - target: nsis
       arch: [x64]
-  icon: resources/icon.ico
+  icon: resources/icon.png # electron-builder makes the multi-size .ico; needs >= 256x256
   artifactName: ${name}-${version}-setup.${ext}
   # Code signing is not configured for v1 (architecture.md §7). Add win.certificateFile or
   # Azure Trusted Signing later; no code changes are needed.

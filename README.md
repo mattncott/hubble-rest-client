@@ -83,11 +83,11 @@ The repository is not under git yet. Once it is:
    npx simple-git-hooks
    ```
 
-3. In `electron-builder.yml`, replace `owner: CHANGE_ME` with the GitHub owner of the
-   repository. Until then, packaged builds report _Update check failed_ in the status bar.
+3. `electron-builder.yml` publishes releases to `mattncott/hubble-rest-client`; update `owner`
+   and `repo` there if the repository moves.
 4. Protect `main` (Settings → Branches): require a pull request, and require these status
    checks to pass: `static`, `arch`, `test (ubuntu-latest)`, `test (windows-latest)`,
-   `e2e (ubuntu-latest)`, `e2e (windows-latest)` and `analyze` (CodeQL). Add one required
+   `e2e (ubuntu-latest)`, `e2e (windows-latest)`, `pr-title` and `analyze` (CodeQL). Add one required
    approving review once the team has more than one person.
 5. Create the `RELEASE_PLEASE_TOKEN` repository secret (Settings → Secrets and variables →
    Actions). Use a fine-grained personal access token, or a GitHub App token, scoped to this

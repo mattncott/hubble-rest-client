@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hubble Rest Client — Mockup (Hubble Dark)</title>
+<style>
+:root{
+  --bg-app:#0E1018;--bg-surface:#151823;--bg-surface-2:#1B1F2D;--bg-elevated:#222738;--bg-input:#11141D;
+  --bg-hover:#252A3C;--bg-selected:#2C3250;--border:#262B3B;--border-strong:#363D54;--focus-ring:#7C83FF;
+  --text:#E4E7F2;--text-muted:#9AA1B9;--text-faint:#626A85;--accent:#6E6BFF;--accent-2:#3EC6E0;
+  --method-get:#7C83FF;--method-post:#3DD68C;--method-put:#F2A33A;--method-patch:#C9B458;--method-delete:#F2555A;
+  --status-2xx:#2FB872;--syntax-key:#8FB7FF;--syntax-string:#E6D58A;--syntax-number:#F29E6B;--syntax-punct:#9AA1B9;--syntax-var:#3EC6E0;
+  --font-ui:"Inter","Segoe UI",system-ui,sans-serif;--font-mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;--radius:6px;--radius-sm:4px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg-app);color:var(--text);font:13px/1.4 var(--font-ui);height:100vh;display:grid;grid-template-rows:40px 1fr 24px;overflow:hidden}
+.mono{font-family:var(--font-mono);font-size:12.5px}
+.m{font:700 11px var(--font-mono);width:42px;display:inline-block}
+.GET{color:var(--method-get)}.POST{color:var(--method-post)}.PUT{color:var(--method-put)}.PATCH{color:var(--method-patch)}.DELETE{color:var(--method-delete)}
+/* title */
+.title{display:flex;align-items:center;padding:0 12px;gap:10px;border-bottom:1px solid var(--border)}
+.title b{font-weight:600}
+.search{margin:0 auto;width:420px;height:26px;background:var(--bg-surface-2);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-faint);display:flex;align-items:center;justify-content:space-between;padding:0 10px}
+.kbd{font-size:11px;border:1px solid var(--border-strong);border-radius:3px;padding:0 4px}
+/* main */
+.main{display:grid;grid-template-columns:48px 260px minmax(0,1fr) minmax(0,1fr);min-height:0}
+.activity{background:var(--bg-app);border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;padding-top:8px;gap:6px}
+.act{width:34px;height:34px;border-radius:var(--radius);display:grid;place-items:center;color:var(--text-muted)}
+.act.on{background:var(--bg-selected);color:var(--text);box-shadow:inset 2px 0 0 var(--accent)}
+.explorer{background:var(--bg-surface);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.env{margin:10px;padding:6px 10px;background:var(--bg-surface-2);border:1px solid var(--border);border-radius:var(--radius);display:flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--status-2xx)}
+.filter{margin:0 10px 8px;display:flex;gap:6px}
+.input{flex:1;height:28px;background:var(--bg-input);border:1px solid var(--border-strong);border-radius:var(--radius-sm);color:var(--text-faint);padding:4px 8px}
+.iconbtn{width:28px;height:28px;border:1px solid var(--border-strong);border-radius:var(--radius-sm);display:grid;place-items:center;color:var(--text-muted)}
+.tree{overflow:auto;padding-bottom:8px}
+.row{height:28px;display:flex;align-items:center;gap:6px;padding-right:10px;color:var(--text-muted);white-space:nowrap}
+.row:hover{background:var(--bg-hover)}
+.row.sel{background:var(--bg-selected);color:var(--text)}
+.row .chev{width:12px;color:var(--text-faint);font-size:10px}
+.pane{display:flex;flex-direction:column;min-width:0;background:var(--bg-surface)}
+.pane+.pane{border-left:1px solid var(--border)}
+.tabs{height:36px;display:flex;background:var(--bg-surface-2);border-bottom:1px solid var(--border)}
+.tab{white-space:nowrap;display:flex;align-items:center;gap:6px;padding:0 12px;border-right:1px solid var(--border);color:var(--text-muted);max-width:200px}
+.tab.on{background:var(--bg-surface);color:var(--text);box-shadow:inset 0 2px 0 var(--accent)}
+.tab .x{color:var(--text-faint);margin-left:4px}
+.urlrow{height:48px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid var(--border)}
+.url{white-space:nowrap;overflow:hidden;flex:1;height:32px;display:flex;align-items:center;gap:8px;background:var(--bg-input);border:1px solid var(--border-strong);border-radius:var(--radius);padding:0 10px}
+.var{color:var(--syntax-var);background:rgba(62,198,224,.15);border-radius:3px;padding:1px 4px}
+.send{height:32px;padding:0 18px;border:0;border-radius:var(--radius);color:#fff;font-weight:600;background:linear-gradient(90deg,var(--accent),var(--accent-2))}
+.sub{height:36px;display:flex;gap:2px;padding:0 6px;border-bottom:1px solid var(--border)}
+.st{display:flex;align-items:center;gap:6px;padding:0 10px;color:var(--text-muted)}
+.st.on{color:var(--text);box-shadow:inset 0 -2px 0 var(--accent)}
+.ind{width:6px;height:6px;border-radius:50%;background:var(--status-2xx)}
+.badge{font-size:11px;background:var(--bg-elevated);border-radius:8px;padding:0 6px}
+.toolbar{height:32px;display:flex;align-items:center;gap:8px;padding:0 12px;color:var(--text-muted);border-bottom:1px solid var(--border)}
+.code{flex:1;overflow:auto;padding:8px 0;background:var(--bg-input)}
+.code div{white-space:pre}
+.ln{display:inline-block;width:40px;text-align:right;padding-right:12px;color:var(--text-faint);user-select:none}
+.k{color:var(--syntax-key)}.s{color:var(--syntax-string)}.n{color:var(--syntax-number)}.p{color:var(--syntax-punct)}
+.statusrow{white-space:nowrap;height:48px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border)}
+.pill{padding:3px 10px;border-radius:var(--radius-sm);font-weight:600;font-size:12px;background:rgba(47,184,114,.15);color:var(--status-2xx)}
+.chip{white-space:nowrap;padding:3px 8px;border-radius:var(--radius-sm);background:var(--bg-surface-2);color:var(--text-muted);font-size:12px}
+.statusbar{display:flex;align-items:center;gap:12px;padding:0 12px;border-top:1px solid var(--border);background:var(--bg-app);color:var(--text-muted);font-size:11.5px}
+.statusbar .up{color:var(--accent-2)}
+.statusbar .r{margin-left:auto}
+.ac{position:absolute;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:var(--radius);box-shadow:0 8px 24px rgba(0,0,0,.45);width:260px;padding:4px;font-size:12px}
+.ac div{display:flex;justify-content:space-between;padding:5px 8px;border-radius:var(--radius-sm)}
+.ac .hl{background:var(--bg-selected)}
+.ac small{color:var(--text-faint)}
+</style>
+</head>
+<body>
+<!-- Title bar -->
+<header class="title">
+  <svg width="22" height="22" viewBox="0 0 24 24" aria-label="Hubble logo"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6E6BFF"/><stop offset="1" stop-color="#3EC6E0"/></linearGradient></defs><circle cx="12" cy="12" r="6.5" fill="url(#g)"/><ellipse cx="12" cy="12" rx="11" ry="4" fill="none" stroke="#3EC6E0" stroke-width="1.3" transform="rotate(-20 12 12)"/></svg>
+  <b>Hubble</b><span style="color:var(--text-faint)">/ Payments API</span>
+  <div class="search">🔍 Search requests… <span class="kbd">Ctrl P</span></div>
+  <span style="color:var(--text-faint);letter-spacing:10px">─ □ ✕</span>
+</header>
+
+<main class="main">
+  <!-- Activity bar -->
+  <nav class="activity">
+    <div class="act on" title="Workspace">▤</div>
+    <div class="act" title="Environments">◐</div>
+    <div class="act" title="Import / Export">⇅</div>
+    <div class="act" style="margin-top:auto;margin-bottom:8px" title="Settings">⚙</div>
+  </nav>
+
+  <!-- Explorer -->
+  <aside class="explorer">
+    <div class="env"><span class="dot"></span><span>Production</span><span style="margin-left:auto;color:var(--text-faint)">▾</span></div>
+    <div class="filter"><div class="input">Filter</div><div class="iconbtn">+</div></div>
+    <div class="tree" role="tree">
+      <div class="row" style="padding-left:8px"><span class="chev">▾</span>📁 <b>Payments API</b></div>
+      <div class="row" style="padding-left:22px"><span class="chev">▾</span>📁 Customers</div>
+      <div class="row" style="padding-left:50px"><span class="m GET">GET</span>List Customers</div>
+      <div class="row sel" style="padding-left:50px"><span class="m POST">POST</span>Create Customer</div>
+      <div class="row" style="padding-left:50px"><span class="m PATCH">PTCH</span>Update Customer</div>
+      <div class="row" style="padding-left:50px"><span class="m DELETE">DEL</span>Delete Customer</div>
+      <div class="row" style="padding-left:22px"><span class="chev">▸</span>📁 Invoices</div>
+      <div class="row" style="padding-left:36px"><span class="m GET">GET</span>Health Check</div>
+      <div class="row" style="padding-left:8px"><span class="chev">▸</span>📁 <b>Konnect API Products</b></div>
+      <div class="row" style="padding-left:8px"><span class="chev">▸</span>📁 <b>Internal Tools</b></div>
+    </div>
+  </aside>
+
+  <!-- Request pane -->
+  <section class="pane" style="position:relative">
+    <div class="tabs">
+      <div class="tab on"><span class="m POST" style="width:auto">POST</span>Create Customer<span class="x">✕</span></div>
+      <div class="tab"><span class="m GET" style="width:auto">GET</span>List Customers<span class="x">✕</span></div>
+      <div class="tab" style="border:0">+</div>
+    </div>
+    <div class="urlrow">
+      <div class="url mono"><span class="POST" style="font-weight:700">POST ▾</span><span><span class="var">{{base_url}}</span>/v1/customers</span></div>
+      <button class="send">Send</button>
+    </div>
+    <div class="sub">
+      <div class="st">Params</div><div class="st on">Body <span class="ind"></span></div><div class="st">Auth <span class="ind"></span></div><div class="st">Headers <span class="badge">3</span></div><div class="st">Docs</div>
+    </div>
+    <div class="toolbar"><span>JSON ▾</span><span style="margin-left:auto">Beautify</span></div>
+    <div class="code mono">
+      <div><span class="ln">1</span><span class="p">{</span></div>
+      <div><span class="ln">2</span>  <span class="k">"name"</span><span class="p">: </span><span class="s">"Ada Lovelace"</span><span class="p">,</span></div>
+      <div><span class="ln">3</span>  <span class="k">"email"</span><span class="p">: </span><span class="s">"ada@example.com"</span><span class="p">,</span></div>
+      <div><span class="ln">4</span>  <span class="k">"tier"</span><span class="p">: </span><span class="s">"gold"</span><span class="p">,</span></div>
+      <div><span class="ln">5</span>  <span class="k">"credit_limit"</span><span class="p">: </span><span class="n">5000</span><span class="p">,</span></div>
+      <div><span class="ln">6</span>  <span class="k">"tenant"</span><span class="p">: </span><span class="s">"<span class="var">{{</span></span></div>
+      <div><span class="ln">7</span><span class="p">}</span></div>
+    </div>
+    <div class="ac" style="top:268px;left:150px">
+      <div><span><span style="color:var(--syntax-var)">x</span>&nbsp; base_url</span><small>Production</small></div>
+      <div class="hl"><span><span style="color:var(--syntax-var)">x</span>&nbsp; tenant_id</span><small>Project</small></div>
+      <div><span><span style="color:var(--syntax-var)">x</span>&nbsp; bearer_token</span><small>Production · secret</small></div>
+    </div>
+  </section>
+
+  <!-- Response pane -->
+  <section class="pane">
+    <div class="tabs" style="background:var(--bg-surface-2)"></div>
+    <div class="statusrow" aria-live="polite">
+      <span class="pill">201 Created</span><span class="chip">431 ms</span><span class="chip">418 B</span>
+      <span style="margin-left:auto;color:var(--text-faint);font-size:12px">Just now ▾</span>
+    </div>
+    <div class="sub"><div class="st on">Preview</div><div class="st">Headers <span class="badge">12</span></div><div class="st">Raw</div></div>
+    <div class="code mono">
+      <div><span class="ln">1</span><span class="p">{</span></div>
+      <div><span class="ln">2</span>  <span class="k">"id"</span><span class="p">: </span><span class="s">"cus_19771c9e3ca6"</span><span class="p">,</span></div>
+      <div><span class="ln">3</span>  <span class="k">"name"</span><span class="p">: </span><span class="s">"Ada Lovelace"</span><span class="p">,</span></div>
+      <div><span class="ln">4</span>  <span class="k">"email"</span><span class="p">: </span><span class="s">"ada@example.com"</span><span class="p">,</span></div>
+      <div><span class="ln">5</span>  <span class="k">"tier"</span><span class="p">: </span><span class="s">"gold"</span><span class="p">,</span></div>
+      <div><span class="ln">6</span>  <span class="k">"credit_limit"</span><span class="p">: </span><span class="n">5000</span><span class="p">,</span></div>
+      <div><span class="ln">7</span>  <span class="k">"created_at"</span><span class="p">: </span><span class="s">"2026-12-14T10:23:09.602Z"</span></div>
+      <div><span class="ln">8</span><span class="p">}</span></div>
+    </div>
+  </section>
+</main>
+
+<footer class="statusbar">
+  <span><span class="dot" style="display:inline-block"></span> Ready</span><span>v1.0.0</span><span class="up">↻ Update 1.1.0 ready — restart</span><span class="r">Settings</span>
+</footer>
+</body>
+</html>

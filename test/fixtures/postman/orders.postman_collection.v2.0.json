@@ -1,0 +1,118 @@
+{
+  "variables": [],
+  "info": {
+    "name": "Orders Service",
+    "_postman_id": "0c2b9e7a-20b0-4d1f-8e3c-7a9b5d4c3e20",
+    "description": {
+      "content": "Legacy collection in the v2.0 format.",
+      "type": "text/markdown"
+    },
+    "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": { "token": "{{ordersToken}}" }
+  },
+  "item": [
+    {
+      "name": "Orders",
+      "description": "Order endpoints",
+      "item": [
+        {
+          "name": "Get order",
+          "request": {
+            "url": "{{host}}/orders/{{orderId}}?expand=items&currency=EUR",
+            "method": "GET",
+            "header": "Accept: application/json\nX-Trace: on",
+            "description": {
+              "content": "Fetches one order with its line items.",
+              "type": "text/markdown"
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Refunds",
+          "item": [
+            {
+              "name": "Create refund",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": ["pm.variables.set('t', Date.now());"]
+                  }
+                }
+              ],
+              "request": {
+                "url": "{{host}}/orders/{{orderId}}/refunds",
+                "method": "POST",
+                "header": [
+                  { "key": "Content-Type", "value": "application/json", "description": "" },
+                  {
+                    "key": "Idempotency-Key",
+                    "value": "{{$guid}}",
+                    "description": "",
+                    "disabled": true
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{ \"amount\": 1250, \"reason\": \"damaged\" }"
+                }
+              },
+              "response": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Search orders",
+      "request": {
+        "url": {
+          "protocol": "https",
+          "host": "orders.example.com",
+          "path": ["search"],
+          "query": [
+            { "key": "q", "value": "shoes" },
+            { "key": "page", "value": "1", "disabled": true }
+          ]
+        },
+        "method": "GET",
+        "header": []
+      },
+      "response": []
+    },
+    {
+      "name": "Update shipping (form)",
+      "request": {
+        "url": "{{host}}/orders/{{orderId}}/shipping",
+        "method": "patch",
+        "header": [],
+        "auth": {
+          "type": "digest",
+          "digest": { "username": "u", "password": "p" }
+        },
+        "body": {
+          "mode": "urlencoded",
+          "urlencoded": [
+            { "key": "carrier", "value": "dhl", "type": "text" },
+            { "key": "express", "value": "1", "type": "text", "disabled": true }
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Ping",
+      "request": "{{host}}/ping",
+      "response": []
+    }
+  ],
+  "variable": [
+    { "key": "host", "value": "https://orders.example.com", "type": "string" },
+    { "key": "orderId", "value": "1001", "type": "string" }
+  ]
+}

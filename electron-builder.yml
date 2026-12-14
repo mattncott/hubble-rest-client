@@ -1,0 +1,42 @@
+appId: com.hubble.restclient
+productName: Hubble Rest Client
+copyright: Copyright © 2026 mattncott
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - out/**
+  - package.json
+  - '!**/*.map'
+asarUnpack: []
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: resources/icon.ico
+  artifactName: ${name}-${version}-setup.${ext}
+  # Code signing is not configured for v1 (architecture.md §7). Add win.certificateFile or
+  # Azure Trusted Signing later; no code changes are needed.
+nsis:
+  oneClick: false
+  perMachine: false # per-user install, no admin rights needed
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Hubble Rest Client
+  uninstallDisplayName: Hubble Rest Client
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+    - target: deb
+      arch: [x64]
+  icon: resources/icon.png
+  category: Development
+  maintainer: Hubble <noreply@example.com>
+  artifactName: ${name}-${version}-${arch}.${ext}
+  synopsis: Desktop REST client
+publish:
+  provider: github
+  owner: CHANGE_ME # TODO(user): set to the GitHub user or organisation that owns the repository
+  repo: hubble-rest-client
+  releaseType: release

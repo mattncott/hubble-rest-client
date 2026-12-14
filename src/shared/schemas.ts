@@ -1,0 +1,133 @@
+/** zod schemas for entities and for every renderer → main IPC payload. */
+import { z } from 'zod';
+import type { Channel, IpcArgs } from './ipc-contract';
+import type { Environment, KeyValue, Project, Settings, TreeItem, Variable } from './models';
+import { ID_PATTERN, MAX_IMPORT_BYTES, MAX_SAVE_BODY_BYTES, METHOD_PATTERN } from './constants';
+
+/** Ids become file names, so they are restricted to a safe alphabet. */
+const id = z.string().regex(ID_PATTERN, 'Invalid id');
+const name = z.string().max(500);
+const text = z.string().max(10_000_000);
+
+export const keyValueSchema: z.ZodType<KeyValue> = z.object({
+  key: text,
+  value: text,
+  enabled: z.boolean(),
+  description: text.exactOptional(),
+});
+
+export const variableSchema: z.ZodType<Variable> = z.object({
+  key: text,
+  value: text,
+  secret: z.boolean(),
+  enabled: z.boolean(),
+});
+
+const authSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('none') }),
+  z.object({ type: z.literal('bearer'), token: text, prefix: text.exactOptional() }),
+]);
+
+const bodySchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('none') }),
+  z.object({ type: z.literal('json'), text }),
+  z.object({ type: z.literal('form-urlencoded'), fields: z.array(keyValueSchema) }),
+  z.object({ type: z.literal('unsupported'), original: z.unknown() }),
+]);
+
+export const requestSchema = z.object({
+  kind: z.literal('request'),
+  id,
+  name,
+  method: z.string().min(1).max(100).regex(METHOD_PATTERN, 'Invalid HTTP method token'),
+  url: text,
+  params: z.array(keyValueSchema),
+  headers: z.array(keyValueSchema),
+  auth: authSchema,
+  body: bodySchema,
+  docs: text.exactOptional(),
+});
+
+export const treeItemSchema: z.ZodType<TreeItem> = z.lazy(() =>
+  z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('folder'), id, name, items: z.array(treeItemSchema) }),
+    requestSchema,
+  ]),
+);
+
+export const projectSchema: z.ZodType<Project> = z.object({
+  id,
+  name,
+  variables: z.array(variableSchema),
+  items: z.array(treeItemSchema),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const environmentSchema: z.ZodType<Environment> = z.object({
+  id,
+  name,
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .exactOptional(),
+  variables: z.array(variableSchema),
+});
+
+const settingsShape = z.object({
+  activeEnvironmentId: id.nullable(),
+  themeId: z.string().min(1).max(100),
+  requestTimeoutMs: z.number().int().min(0).max(3_600_000),
+  autoUpdate: z.boolean(),
+  openTabs: z.array(z.object({ requestId: id, projectId: id })).max(200),
+  activeTabRequestId: id.nullable(),
+  sidebarWidth: z.number().min(0).max(10_000),
+  requestPaneRatio: z.number().min(0).max(1),
+  secretsEncrypted: z.boolean(),
+});
+
+export const settingsSchema: z.ZodType<Settings> = settingsShape;
+
+/** Settings the renderer may change. `secretsEncrypted` is owned by main. */
+const patchShape = settingsShape.omit({ secretsEncrypted: true }).shape;
+type PatchShape = typeof patchShape;
+// `.partial()` would allow explicit `undefined` values; exactOptional matches `Partial<Settings>`.
+export const settingsPatchSchema: z.ZodType<Partial<Settings>> = z.object(
+  Object.fromEntries(Object.entries(patchShape).map(([k, s]) => [k, s.exactOptional()])) as {
+    [K in keyof PatchShape]: z.ZodExactOptional<PatchShape[K]>;
+  },
+);
+
+const none = z.tuple([]);
+
+export const ipcArgSchemas: { [C in Channel]: z.ZodType<IpcArgs<C>> } = {
+  'app:info': none,
+  'workspace:list': none,
+  'workspace:save': z.tuple([projectSchema]),
+  'workspace:delete': z.tuple([id]),
+  'env:list': none,
+  'env:save': z.tuple([environmentSchema]),
+  'env:delete': z.tuple([id]),
+  'settings:get': none,
+  'settings:update': z.tuple([settingsPatchSchema]),
+  'http:send': z.tuple([z.object({ sendId: id, projectId: id, request: requestSchema })]),
+  'http:cancel': z.tuple([id]),
+  'http:saveBody': z.tuple([
+    z.object({
+      base64: z.base64().max(Math.ceil(MAX_SAVE_BODY_BYTES / 3) * 4),
+      fileName: z.string().min(1).max(255),
+    }),
+  ]),
+  'io:inspect': z.tuple([z.string().max(MAX_IMPORT_BYTES)]),
+  'io:import': z.tuple([
+    z.object({
+      text: z.string().max(MAX_IMPORT_BYTES),
+      onConflict: z.enum(['replace', 'copy']),
+    }),
+  ]),
+  'io:exportHubble': z.tuple([z.object({ projectId: id.nullable(), includeSecrets: z.boolean() })]),
+  'io:exportPostman': z.tuple([z.object({ includeSecrets: z.boolean() })]),
+  'updates:getState': none,
+  'updates:check': none,
+  'updates:install': none,
+};

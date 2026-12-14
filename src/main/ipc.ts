@@ -1,0 +1,102 @@
+import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import { CHANNELS, type Channel, type IpcArgs, type IpcResult } from '../shared/ipc-contract';
+import { ipcArgSchemas } from '../shared/schemas';
+import type { Services } from './composition-root';
+
+export type IpcHandlers = {
+  [C in Channel]: (...args: IpcArgs<C>) => Promise<IpcResult<C>> | IpcResult<C>;
+};
+
+/** One handler per contract channel. Arguments arrive here already validated. */
+export function createHandlers(s: Services): IpcHandlers {
+  return {
+    'app:info': () => s.appInfo,
+
+    'workspace:list': () => s.storage.workspace.listProjects(),
+    'workspace:save': async (project) => {
+      await s.storage.workspace.saveProject(project);
+      return undefined;
+    },
+    'workspace:delete': async (id) => {
+      await s.storage.workspace.deleteProject(id);
+      return undefined;
+    },
+
+    'env:list': () => s.storage.environments.listEnvironments(),
+    'env:save': async (env) => {
+      await s.storage.environments.saveEnvironment(env);
+      return undefined;
+    },
+    'env:delete': async (id) => {
+      await s.storage.environments.deleteEnvironment(id);
+      return undefined;
+    },
+
+    'settings:get': () => s.storage.settings.getSettings(),
+    'settings:update': async (patch) => {
+      const settings = await s.storage.settings.updateSettings(patch);
+      if (patch.autoUpdate !== undefined) s.updates.setAutoUpdate(patch.autoUpdate);
+      return settings;
+    },
+
+    'http:send': (args) => s.http.send(args),
+    'http:cancel': (sendId) => {
+      s.http.cancel(sendId);
+      return undefined;
+    },
+    'http:saveBody': ({ base64, fileName }) =>
+      s.files.saveFile({ fileName, content: Buffer.from(base64, 'base64') }),
+
+    'io:inspect': (text) => s.io.inspect(text),
+    'io:import': ({ text, onConflict }) => s.io.import(text, onConflict),
+    'io:exportHubble': async ({ projectId, includeSecrets }) =>
+      s.files.saveFile(await s.io.exportHubble(projectId, includeSecrets), [
+        { name: 'Hubble export', extensions: ['json'] },
+      ]),
+    'io:exportPostman': async ({ includeSecrets }) =>
+      s.files.saveToFolder(await s.io.exportPostman(includeSecrets)),
+
+    'updates:getState': () => s.updates.getState(),
+    'updates:check': async () => {
+      await s.updates.check();
+      return undefined;
+    },
+    'updates:install': () => {
+      s.updates.install();
+      return undefined;
+    },
+  };
+}
+
+/**
+ * Registers every channel on `ipcMain`. Each payload is validated with its zod schema
+ * before it reaches a service; calls from untrusted frames are rejected.
+ */
+export function registerIpc(
+  ipcMain: Pick<IpcMain, 'handle'>,
+  services: Services,
+  isTrustedSender: (event: IpcMainInvokeEvent) => boolean = isAppFrame,
+): void {
+  const handlers = createHandlers(services);
+  for (const channel of CHANNELS) {
+    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+      if (!isTrustedSender(event))
+        throw new Error(`Blocked IPC call from untrusted sender: ${channel}`);
+      const parsed = ipcArgSchemas[channel].safeParse(args);
+      if (!parsed.success) {
+        throw new Error(
+          `Invalid arguments for ${channel}: ${parsed.error.issues[0]?.message ?? ''}`,
+        );
+      }
+      const handler = handlers[channel] as (...a: unknown[]) => unknown;
+      return handler(...(parsed.data as unknown[]));
+    });
+  }
+}
+
+/** Only our own bundled page (or the dev server in development) may call IPC. */
+function isAppFrame(event: IpcMainInvokeEvent): boolean {
+  const url = event.senderFrame?.url ?? '';
+  const devUrl = process.env.ELECTRON_RENDERER_URL;
+  return url.startsWith('file://') || (devUrl !== undefined && url.startsWith(devUrl));
+}

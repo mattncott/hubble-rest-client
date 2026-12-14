@@ -9,6 +9,7 @@ on:
     - cron: '0 6 * * 1'
 
 permissions:
+  actions: read # private repos: CodeQL reads its own workflow run
   contents: read
   security-events: write
 

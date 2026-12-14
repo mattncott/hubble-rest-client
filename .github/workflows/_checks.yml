@@ -1,29 +1,19 @@
-# Pull-request and main-branch checks (designs/testing.md §7). Make every job a required
-# status check in branch protection for main (see README).
-name: ci
+# Reusable: every quality gate from designs/testing.md (static analysis, architecture,
+# unit + integration with coverage, E2E). Called by pull-request.yml and main.yml.
+name: checks
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   static:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/setup
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run format:check
@@ -33,11 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/setup
       - run: npm run arch
 
   test:
@@ -48,11 +34,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/setup
       - run: npm run test:cov
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -68,11 +50,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/setup
       - name: Run E2E (Linux, virtual display)
         if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum -- npm run test:e2e

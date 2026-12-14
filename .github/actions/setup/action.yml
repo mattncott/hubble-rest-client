@@ -1,0 +1,12 @@
+# Shared by every job that needs the project's dependencies. Run actions/checkout first.
+name: Setup
+description: Install Node 24 (with the npm cache) and the locked dependencies.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: npm
+    - run: npm ci
+      shell: bash

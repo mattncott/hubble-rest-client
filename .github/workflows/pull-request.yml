@@ -1,0 +1,39 @@
+# The one workflow for pull requests: quality gates, CodeQL and the PR title check.
+# Branch protection on main requires these jobs (README "After git init").
+name: pull request
+
+on:
+  pull_request:
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+  pull-requests: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    uses: ./.github/workflows/_checks.yml
+
+  codeql:
+    uses: ./.github/workflows/_codeql.yml
+
+  # PRs are squash-merged with the PR title as the commit message, so the title is what
+  # release-please reads. Dependabot's titles ("Bump …") are not ours to fix, so skip them.
+  pr-title:
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: commitlint
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        # Reads the current title (not the event's), so after fixing a title just re-run
+        # this job.
+        run: gh pr view "$PR" --json title --jq .title | npx --no -- commitlint

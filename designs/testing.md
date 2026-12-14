@@ -63,19 +63,28 @@ There is also one small Vitest test that checks every `ipc-contract.ts` channel 
 | Prettier | `--check` in CI, and formatting on save locally |
 | CodeQL | GitHub `codeql-action` for JavaScript/TypeScript, run on each PR and weekly |
 | Dependencies | `npm audit --audit-level=high` in CI, plus Dependabot PRs every week |
-| Commit messages | `commitlint` (Conventional Commits), because semver is derived from them |
+| Commit messages | `commitlint` (Conventional Commits) on the PR title, which becomes the squash commit that release-please reads |
 
 A local pre-commit hook (`simple-git-hooks` + `lint-staged`) runs ESLint and Prettier on staged files. CI runs the full set anyway, so the hook only gives faster feedback.
 
-## 6. CI pipeline (`.github/workflows/ci.yml`)
+## 6. CI pipeline (`.github/workflows/`)
+
+One workflow per trigger; shared jobs live in reusable workflows (`_checks.yml`, `_codeql.yml`)
+and shared steps in the `.github/actions/setup` composite action.
 
 ```
-PR / push to main
- ├─ static     : typecheck · lint · format:check · commitlint · npm audit      (ubuntu)
- ├─ arch       : depcruise                                                    (ubuntu)
- ├─ test       : vitest run --coverage  (unit + integration, perFile gate)    (ubuntu, windows)
- ├─ e2e        : build unpacked app → playwright                              (ubuntu+xvfb, windows)
- └─ codeql     : (separate workflow)
+pull-request.yml (every PR)            main.yml (push to main, weekly)
+ ├─ checks  → _checks.yml               ├─ checks  → _checks.yml
+ ├─ codeql  → _codeql.yml               ├─ codeql  → _codeql.yml
+ └─ pr-title: commitlint on the title   └─ release-please (after both pass; pushes only)
+
+_checks.yml
+ ├─ static : typecheck · lint · format:check · npm audit                 (ubuntu)
+ ├─ arch   : depcruise                                                   (ubuntu)
+ ├─ test   : vitest run --coverage  (unit + integration, perFile gate)   (ubuntu, windows)
+ └─ e2e    : build unpacked app → playwright                             (ubuntu+xvfb, windows)
+
+release.yml (release published, or run by hand) → build + upload installers (windows, ubuntu)
 ```
 
 Branch protection on `main` requires all of these to pass, plus one approved review once the team has more than one person.

@@ -1,15 +1,11 @@
-# CodeQL static security analysis (designs/testing.md §5).
+# Reusable: CodeQL security analysis. Called by pull-request.yml and main.yml.
 name: codeql
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  schedule:
-    - cron: '0 6 * * 1'
+  workflow_call:
 
 permissions:
-  actions: read # private repos: CodeQL reads its own workflow run
+  actions: read # CodeQL reads its own workflow run
   contents: read
   security-events: write
 

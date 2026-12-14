@@ -79,10 +79,23 @@ Versions follow semver, with `package.json` as the single source of truth.
 1. Commit with [Conventional Commits](https://www.conventionalcommits.org/): `fix:` bumps the
    patch version, `feat:` the minor version, and `feat!:` or a `BREAKING CHANGE:` footer the
    major version. Before 1.0.0 a breaking change bumps the minor version instead.
-2. On every push to `main`, release-please (`.github/workflows/release.yml`) opens or updates a
-   release PR that bumps the version and updates `CHANGELOG.md`.
-3. Merging the release PR tags `vX.Y.Z` and creates the GitHub release. The same workflow then
-   builds the Windows and Linux installers and publishes them to that release.
+2. On every push to `main`, the `main` workflow runs the quality gates and then release-please,
+   which opens or updates a release PR that bumps the version and updates `CHANGELOG.md`.
+3. Merging the release PR tags `vX.Y.Z` and creates the GitHub release. That starts the
+   `release` workflow, which builds the Windows and Linux installers and uploads them to the
+   release. To rebuild a tag by hand: Actions → release → Run workflow.
+
+GitHub Actions layout (`.github/`):
+
+| File                         | Runs on                         | Does                                      |
+| ---------------------------- | ------------------------------- | ----------------------------------------- |
+| `workflows/pull-request.yml` | every pull request              | `checks`, `codeql`, `pr-title`            |
+| `workflows/main.yml`         | push to `main`, weekly          | `checks`, `codeql`, then `release-please` |
+| `workflows/release.yml`      | a published release, or by hand | build and upload installers               |
+| `workflows/_checks.yml`      | reusable                        | static, arch, test, e2e                   |
+| `workflows/_codeql.yml`      | reusable                        | CodeQL analysis                           |
+| `actions/setup/action.yml`   | reusable step                   | Node 24 + `npm ci`                        |
+
 4. Installed apps check GitHub Releases 10 seconds after launch and then every 4 hours,
    download updates in the background and offer **Restart to update**. Automatic checks can be
    turned off in Settings.

@@ -1,0 +1,43 @@
+# The one workflow for main: the same gates as pull requests, then release-please.
+# release-please opens/updates the release PR; merging that PR makes it create the vX.Y.Z
+# tag and GitHub release, which starts release.yml. Also runs weekly (CodeQL, dependency
+# drift); release-please only runs on pushes.
+name: main
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+concurrency:
+  group: main
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/_checks.yml
+
+  codeql:
+    uses: ./.github/workflows/_codeql.yml
+
+  release-please:
+    needs: [checks, codeql] # never release a commit that failed the gates
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          # A PAT (README: After git init). Releases and PRs made with GITHUB_TOKEN do not
+          # start workflows, so release.yml and the release PR's checks would never run.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

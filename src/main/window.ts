@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { BrowserWindow } from 'electron';
+import icon from '../../resources/icon.png?asset';
 
 /** Window chrome colours, matching `bg-app` / `text-muted` in hubble-dark.json. */
 const CHROME_BG = '#0E1018';
@@ -15,6 +16,7 @@ export function createMainWindow(isDev: boolean): BrowserWindow {
     minHeight: 560,
     show: false,
     title: 'Hubble Rest Client',
+    icon, // Same file the installers use, so the taskbar and title bar match in dev and on Linux.
     backgroundColor: CHROME_BG,
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: CHROME_BG, symbolColor: CHROME_SYMBOLS, height: TITLE_BAR_HEIGHT },

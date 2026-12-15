@@ -16,6 +16,11 @@ describe('TitleBar', () => {
     expect(useUi.getState().modal).toEqual({ kind: 'quick-search' });
   });
 
+  it('shows the app icon file as its logo', () => {
+    render(<TitleBar projectName={undefined} />);
+    expect(screen.getByTestId('app-logo').getAttribute('src')).toMatch(/icon\.png/);
+  });
+
   it('omits the project when none is active', () => {
     render(<TitleBar projectName={undefined} />);
     expect(screen.queryByText(/^\//)).toBeNull();

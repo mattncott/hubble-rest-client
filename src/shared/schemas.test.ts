@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeEnvironment, makeProject, makeRequest } from '../../test/support/builders';
+import { MAX_EXPANDED_IDS } from './constants';
 import { CHANNELS } from './ipc-contract';
 import { DEFAULT_SETTINGS } from './models';
 import {
@@ -53,6 +54,23 @@ describe('settingsPatchSchema', () => {
     expect(settingsPatchSchema.safeParse({ requestPaneRatio: 1.5 }).success).toBe(false);
     // Unknown keys are stripped, so the renderer cannot set `secretsEncrypted`.
     expect(settingsPatchSchema.parse({ secretsEncrypted: false })).toEqual({});
+  });
+
+  it('drops window bounds: main is their only writer', () => {
+    const windowBounds = { x: 0, y: 0, width: 900, height: 600, maximized: false };
+    expect(settingsPatchSchema.parse({ windowBounds, sidebarWidth: 300 })).toEqual({
+      sidebarWidth: 300,
+    });
+  });
+
+  it(`accepts up to ${String(MAX_EXPANDED_IDS)} valid expanded ids, or null`, () => {
+    const ids = Array.from({ length: MAX_EXPANDED_IDS + 1 }, (_, i) => `id-${String(i)}`);
+    expect(settingsPatchSchema.safeParse({ expandedIds: ids.slice(1) }).success).toBe(true);
+    expect(settingsPatchSchema.safeParse({ expandedIds: ids }).success).toBe(false);
+    expect(settingsPatchSchema.safeParse({ expandedIds: null }).success).toBe(true);
+    expect(settingsPatchSchema.safeParse({ expandedIds: ['ok', '../etc'] }).success).toBe(false);
+    expect(settingsPatchSchema.safeParse({ expandedIds: [''] }).success).toBe(false);
+    expect(settingsPatchSchema.safeParse({ expandedIds: 'p1' }).success).toBe(false);
   });
 });
 

@@ -4,8 +4,10 @@ import type { CookieHooks } from './http-transport';
 import type { CookieRepository } from './storage/types';
 
 /**
- * The persistent cookie jar. tough-cookie does the domain/path/public-suffix matching;
- * the jar is loaded from storage on first use and saved after every change.
+ * The cookie jar. tough-cookie does the domain/path/public-suffix matching (and drops expired
+ * cookies). Persistent cookies are loaded from storage on first use and saved after every change;
+ * session cookies (no Expires/Max-Age) live in memory only, so they end with the app, as in a
+ * browser.
  */
 export class CookieJarService implements CookieHooks {
   private jar: Promise<CookieJar> | undefined;
@@ -21,7 +23,10 @@ export class CookieJarService implements CookieHooks {
     if (setCookie.length === 0) return;
     try {
       const jar = await this.load();
-      for (const header of setCookie) await jar.setCookie(header, url.href, { ignoreError: true });
+      for (const header of setCookie) {
+        const c = await jar.setCookie(header, url.href, { ignoreError: true });
+        if (c && pin(c)) await jar.store.putCookie(c);
+      }
       await this.save();
     } catch (err) {
       console.error('Could not store cookies:', err);
@@ -30,18 +35,17 @@ export class CookieJarService implements CookieHooks {
 
   async list(): Promise<CookieInfo[]> {
     const cookies = await (await this.load()).store.getAllCookies();
-    return cookies.map((c) => {
-      const ttl = c.TTL();
-      return {
+    return cookies
+      .filter((c) => (c.expiryTime() ?? Infinity) > Date.now())
+      .map((c) => ({
         // Stored cookies always have a domain and path (load() skips any without).
         domain: String(c.domain),
         path: String(c.path),
         name: c.key,
-        expires: ttl === Infinity ? null : new Date(Date.now() + ttl).toISOString(),
+        expires: c.isPersistent() ? (c.expiryDate()?.toISOString() ?? null) : null,
         secure: c.secure,
         httpOnly: c.httpOnly,
-      };
-    });
+      }));
   }
 
   async delete(domain: string, path: string, name: string): Promise<void> {
@@ -65,7 +69,11 @@ export class CookieJarService implements CookieHooks {
       try {
         for (const raw of await this.repo.loadCookies()) {
           const cookie = Cookie.fromJSON(raw);
-          if (cookie?.domain && cookie.path) await jar.store.putCookie(cookie);
+          // Session cookies saved by older versions are dropped too: this is a new session.
+          if (cookie?.domain && cookie.path && isLive(cookie)) {
+            pin(cookie); // Max-Age cookies saved by older versions would otherwise keep sliding.
+            await jar.store.putCookie(cookie);
+          }
         }
         return jar;
       } catch (err) {
@@ -82,7 +90,26 @@ export class CookieJarService implements CookieHooks {
 
   private async save(): Promise<void> {
     const cookies = await (await this.load()).store.getAllCookies();
-    // Expired cookies are dropped; session cookies (no expiry) are kept like a browser profile.
-    await this.repo.saveCookies(cookies.filter((c) => c.TTL() > 0).map((c) => c.toJSON()));
+    // Neither expired nor session cookies are written.
+    await this.repo.saveCookies(cookies.filter(isLive).map((c) => c.toJSON()));
   }
+}
+
+/**
+ * A persistent cookie that has not expired. `expiryTime` (not `TTL`, which ignores when a Max-Age
+ * was set) also catches cookies that expired while the app was closed.
+ */
+function isLive(c: Cookie): boolean {
+  return c.isPersistent() && (c.expiryTime() ?? Infinity) > Date.now();
+}
+
+/**
+ * tough-cookie counts Max-Age from the last access, so it would slide on every send. Pins it to the
+ * absolute time it expires; that is what gets saved. Returns whether the cookie changed.
+ */
+function pin(c: Cookie): boolean {
+  if (typeof c.maxAge !== 'number') return false;
+  c.expires = c.expiryDate() ?? c.expires;
+  c.maxAge = null;
+  return true;
 }

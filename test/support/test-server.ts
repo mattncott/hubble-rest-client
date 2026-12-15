@@ -14,10 +14,14 @@
  *   ANY  /loop           302 back to /loop, forever
  *   ANY  /encoded/<enc>[?status=<code>]  JSON { encoded: "<enc>" } compressed with gzip, x-gzip,
  *                        deflate or br (any other <enc> is sent uncompressed under that label);
- *                        with status 204/304 only the header, no body
+ *                        with status 204/304 only the header, no body; `?as=raw` sends
+ *                        raw deflate, `?as=plain` an unencoded (corrupt) body, `?as=empty` none,
+ *                        `?as=gzip` gzip bytes under that label, `?as=cut` the encoded body
+ *                        less its last 6 bytes, `?as=split` the encoded body one byte, then the rest
  *   ANY  /reset          destroys the socket without answering (ECONNRESET)
  *   GET  /stream         200 headers and a first chunk, then never ends (abort mid-body)
- *   GET  /gzip-stream?id=<id>   gzip-encoded zeros, forever (as fast as the client reads)
+ *   GET  /gzip-stream?id=<id>[&enc=deflate|raw]  gzip-encoded zeros, forever (as fast as the
+ *                        client reads); `enc` sends zlib or raw deflate labelled `deflate` instead
  *   GET  /corrupt-gzip?id=<id>  `content-encoding: gzip` with a non-gzip body that never ends
  *   GET  /multi-headers  two Set-Cookie headers and X-Multi sent twice (x, then y)
  *   ANY  /set-cookie?c=<Set-Cookie>[&c=…][&to=<url>]  sends each c as a Set-Cookie header;
@@ -39,7 +43,15 @@ t-<n> issued here; anything else 400)
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { brotliCompressSync, createGzip, deflateSync, gzipSync } from 'node:zlib';
+import {
+  brotliCompressSync,
+  createDeflate,
+  createDeflateRaw,
+  createGzip,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+} from 'node:zlib';
 
 export interface TestServer {
   /** e.g. `http://127.0.0.1:53211` */
@@ -93,7 +105,8 @@ export async function startTestServer(port = 0): Promise<TestServer> {
       sockets.set(id, false);
       req.socket.once('close', () => sockets.set(id, true));
     }
-    void handle(req, res, timers, oauth);
+    // A client that aborts mid-body (an upload that failed) rejects the body read: just close.
+    handle(req, res, timers, oauth).catch(() => res.destroy());
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -201,9 +214,29 @@ async function handle(
         return;
       }
       // An encoding without an encoder is sent as plain text, labelled with that encoding.
-      const encode = ENCODERS[arg] ?? ((body: string) => Buffer.from(body));
+      // `?as=raw`: deflate without the zlib wrapper; `plain`: not encoded (corrupt); `empty`.
+      const as = query.get('as');
+      const plain = (body: string) => Buffer.from(body);
+      const encode =
+        as === 'raw'
+          ? deflateRawSync
+          : as === 'plain'
+            ? plain
+            : as === 'empty'
+              ? () => Buffer.alloc(0)
+              : as === 'gzip'
+                ? gzipSync
+                : (ENCODERS[arg] ?? plain);
       res.setHeader('content-encoding', arg);
-      send(res, 200, 'application/json', encode(JSON.stringify({ encoded: arg })));
+      let body = encode(JSON.stringify({ encoded: arg }));
+      if (as === 'cut') body = body.subarray(0, -6);
+      if (as === 'split') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write(body.subarray(0, 1));
+        setTimeout(() => res.end(body.subarray(1)), 20);
+        return;
+      }
+      send(res, 200, 'application/json', body);
       return;
     }
     case 'reset':
@@ -214,8 +247,12 @@ async function handle(
       res.write('first chunk');
       return;
     case 'gzip-stream': {
-      res.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
-      const gzip = createGzip();
+      const enc = query.get('enc');
+      res.writeHead(200, {
+        'content-type': 'text/plain',
+        'content-encoding': enc === null ? 'gzip' : 'deflate',
+      });
+      const gzip = enc === 'raw' ? createDeflateRaw() : enc ? createDeflate() : createGzip();
       gzip.pipe(res);
       const zeros = Buffer.alloc(64 * 1024);
       // Write until gzip pushes back, then again on 'drain': endless, but paced by the reader.

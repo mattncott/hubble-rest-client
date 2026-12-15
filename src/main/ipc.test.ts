@@ -195,12 +195,13 @@ describe('createHandlers', () => {
     expect(h['oauth:cancel']('r1')).toBeUndefined();
   });
 
-  it('lists and deletes history', async () => {
+  it('lists, gets and deletes history', async () => {
     const h = createHandlers(services);
     const request = makeRequest({ id: 'r1' });
     await storage.workspace.saveProject(makeProject({ id: 'p', items: [request] }));
     await h['http:send']({ sendId: 's', projectId: 'p', request });
-    expect(await h['history:list']('r1')).toHaveLength(1);
+    const [summary] = await h['history:list']('r1');
+    expect((await h['history:get']('r1', summary?.id ?? ''))?.status).toBe(summary?.status);
     await h['history:delete'](['r1']);
     expect(await h['history:list']('r1')).toEqual([]);
     await h['history:delete'](null);
@@ -266,8 +267,13 @@ describe('registerIpc', () => {
 
   it('keeps main-owned settings out of reach of the renderer', async () => {
     registerIpc(ipcMain, services, () => true);
-    await invoke('settings:update', 'file:///x', { pickedFiles: ['/etc/passwd'] });
-    expect((await storage.getSettings()).pickedFiles).toEqual([]);
+    await invoke('settings:update', 'file:///x', {
+      pickedFiles: ['/etc/passwd'],
+      windowBounds: { x: -99999, y: -99999, width: 1, height: 1, maximized: false },
+    });
+    const settings = await storage.getSettings();
+    expect(settings.pickedFiles).toEqual([]);
+    expect(settings.windowBounds).toBeNull();
   });
 
   it('passes the parsed arguments on', async () => {

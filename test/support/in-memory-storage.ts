@@ -4,6 +4,7 @@ import {
   DEFAULT_SETTINGS,
   type Environment,
   type HistoryEntry,
+  type HistorySummary,
   type Id,
   type Project,
   type Settings,
@@ -11,6 +12,7 @@ import {
 import {
   environmentSchema,
   historyEntrySchema,
+  historySummarySchema,
   projectSchema,
   settingsSchema,
 } from '../../src/shared/schemas';
@@ -108,8 +110,13 @@ export class InMemoryStorage
     });
   }
 
-  listHistory(requestId: Id): Promise<HistoryEntry[]> {
-    return Promise.resolve(structuredClone(this.entries.get(requestId) ?? []));
+  listHistory(requestId: Id): Promise<HistorySummary[]> {
+    return Promise.resolve(historySummarySchema.array().parse(this.entries.get(requestId) ?? []));
+  }
+
+  getHistoryEntry(requestId: Id, entryId: Id): Promise<HistoryEntry | null> {
+    const entry = this.entries.get(requestId)?.find((e) => e.id === entryId);
+    return Promise.resolve(entry ? structuredClone(entry) : null);
   }
 
   addHistory(requestId: Id, entry: HistoryEntry): Promise<void> {

@@ -1055,6 +1055,21 @@ tr:hover .drag-handle {
   min-width: 0;
 }
 
+/* The text input or file button fills the cell next to the Text/File select. */
+.kv-file-cell > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Multipart: the value column (type select + value or file path) takes the remaining width. */
+.kv-table:has(.kv-file-cell) .kv-key {
+  width: 20%;
+}
+
+.kv-table:has(.kv-file-cell) .kv-desc {
+  width: 18%;
+}
+
 .kv-kind {
   flex: none;
   height: 24px;

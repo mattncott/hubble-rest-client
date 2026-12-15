@@ -12,6 +12,7 @@ import { registerIpc } from '../../src/main/ipc';
 import { CHANNELS, type Channel, type HubbleApi } from '../../src/shared/ipc-contract';
 import type {
   CookieInfo,
+  HistorySummary,
   OAuth2Auth,
   OAuthTokens,
   RequestDefinition,
@@ -231,13 +232,21 @@ describe('IPC through compose()', () => {
       );
     });
 
-    it('history:list and history:delete', async () => {
+    it('history:list, history:get and history:delete', async () => {
       const request = makeRequest({ url: `${server.url}/status/202` });
       // History is kept for saved requests; history:list waits for the background write.
       await call('workspace:save', makeProject({ id: 'p', items: [request] }));
       await send(request);
-      const list = historyEntrySchema.array().parse(await call('history:list', request.id));
+      const list = (await call('history:list', request.id)) as HistorySummary[];
       expect(list.map((e) => e.status)).toEqual([202]);
+      // The list carries no headers or bodies; one entry is fetched in full on demand.
+      expect(list[0]).not.toHaveProperty('headers');
+      expect(list[0]).not.toHaveProperty('bodyText');
+      const entry = historyEntrySchema.parse(
+        await call('history:get', request.id, list[0]?.id ?? ''),
+      );
+      expect(entry).toMatchObject({ status: 202, bodyText: 'status 202' });
+      expect(await call('history:get', request.id, 'gone')).toBeNull();
       expect(await call('history:delete', null)).toBeUndefined();
       expect(await call('history:list', request.id)).toEqual([]);
     });
@@ -329,6 +338,9 @@ describe('IPC through compose()', () => {
       ['oauth:cancel', ['r1', 'extra']],
       ['files:pick', ['C:\\Windows\\win.ini']],
       ['history:list', ['../../settings']],
+      ['history:get', ['r1']],
+      ['history:get', ['../../settings', 'h1']],
+      ['history:get', ['r1', '../h1']],
       ['history:delete', [['ok', 'bad id']]],
       ['history:delete', [undefined]],
       ['cookies:delete', [{ domain: 'a.test', path: '/' }]],

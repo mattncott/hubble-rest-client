@@ -54,9 +54,9 @@ export function KeyValueTable<T extends KeyRow = KeyValue>({
         <tr>
           <th className="kv-drag" aria-label="Reorder" />
           <th className="kv-check" aria-label="Enabled" />
-          <th>{keyPlaceholder}</th>
-          <th>{valuePlaceholder}</th>
-          <th>Description</th>
+          <th className="kv-key">{keyPlaceholder}</th>
+          <th className="kv-value">{valuePlaceholder}</th>
+          <th className="kv-desc">Description</th>
           <th className="kv-delete" aria-label="Delete" />
         </tr>
       </thead>

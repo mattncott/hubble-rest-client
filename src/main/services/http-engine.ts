@@ -1,5 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { Readable } from 'node:stream';
 import {
   MAX_HISTORY_BODY_BYTES,
   MAX_PICKED_FILES,
@@ -28,6 +31,7 @@ import {
   type Transport,
   type TransportInit,
   type TransportResponse,
+  type UploadBody,
 } from './http-transport';
 import type { OAuthService } from './oauth';
 import type { StorageProvider } from './storage/types';
@@ -370,8 +374,9 @@ export function prepareRequest(request: RequestDefinition): PreparedRequest {
 }
 
 /**
- * Turns a prepared request into transport input, reading files now. Only files the user picked
- * in a native dialog (`pickedFiles`) may be read, so a tampered request cannot read others.
+ * Turns a prepared request into transport input. Files are streamed from disk when sent, not
+ * read here; only files the user picked in a native dialog (`pickedFiles`) may be used, so a
+ * tampered request cannot read others.
  */
 export async function toTransportInit(
   prepared: PreparedRequest,
@@ -379,29 +384,71 @@ export async function toTransportInit(
 ): Promise<{ url: URL; init: TransportInit }> {
   const { method, url, body } = prepared;
   let { headers } = prepared;
-  const read = async (path: string): Promise<Uint8Array<ArrayBuffer>> => {
+  /** Checks the file may be read and returns its size (the size when sending is assumed). */
+  const sizeOf = async (path: string): Promise<number> => {
     if (!pickedFiles.includes(path)) {
       throw new Error(`File not allowed: ${path}. Choose it again with "Choose file".`);
     }
     try {
-      return new Uint8Array(await readFile(path));
+      const info = await stat(path);
+      if (!info.isFile()) throw new Error('not a file');
+      return info.size;
     } catch (err) {
       throw new Error(`Cannot read file ${path}: ${errorMessage(err)}`);
     }
   };
-  let payload: string | Uint8Array<ArrayBuffer> | undefined;
+  let payload: string | undefined;
+  let upload: UploadBody | undefined;
   if (body?.kind === 'text') payload = body.text;
-  else if (body?.kind === 'file') payload = await read(body.path);
-  else if (body?.kind === 'multipart') {
-    const form = new FormData();
+  else if (body?.kind === 'file') {
+    const { path } = body;
+    upload = { open: () => createReadStream(path), length: await sizeOf(path) };
+  } else if (body?.kind === 'multipart') {
+    const boundary = `----HubbleFormBoundary${randomUUID().replaceAll('-', '')}`;
+    // Framed as fetch's FormData encodes it: quoted names escaped, text line breaks as CRLF.
+    const quoted = (s: string): string =>
+      s.replace(/\n/g, '%0A').replace(/\r/g, '%0D').replace(/"/g, '%22');
+    const crlf = (s: string): string => s.replace(/\r?\n|\r/g, '\r\n');
+    const parts: (Buffer | { path: string })[] = [];
+    let length = 0;
+    const add = (part: Buffer | { path: string }, size: number): void => {
+      parts.push(part);
+      length += size;
+    };
+    const text = (s: string): void => {
+      const bytes = Buffer.from(s, 'utf8');
+      add(bytes, bytes.byteLength);
+    };
     for (const f of body.fields) {
-      if (f.file) form.append(f.name, new Blob([await read(f.value)]), basename(f.value));
-      else form.append(f.name, f.value);
+      const name = quoted(crlf(f.name));
+      if (f.file) {
+        text(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"; ` +
+            `filename="${quoted(basename(f.value))}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        );
+        add({ path: f.value }, await sizeOf(f.value));
+        text('\r\n');
+      } else {
+        text(
+          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${crlf(f.value)}\r\n`,
+        );
+      }
     }
-    // ponytail: buffered in memory; stream the parts if uploads of many GB become common.
-    const encoded = new Response(form);
-    payload = new Uint8Array(await encoded.arrayBuffer());
-    headers = setHeader(headers, 'Content-Type', encoded.headers.get('content-type') ?? '');
+    text(`--${boundary}--\r\n`);
+    upload = {
+      open: () =>
+        Readable.from(
+          (async function* () {
+            for (const part of parts) {
+              if (Buffer.isBuffer(part)) yield part;
+              else yield* createReadStream(part.path);
+            }
+          })(),
+          { objectMode: false },
+        ),
+      length,
+    };
+    headers = setHeader(headers, 'Content-Type', `multipart/form-data; boundary=${boundary}`);
   }
   return {
     url,
@@ -409,6 +456,7 @@ export async function toTransportInit(
       method,
       headers,
       ...(payload === undefined ? {} : { body: payload }),
+      ...(upload === undefined ? {} : { upload }),
       redirect: 'follow',
     },
   };

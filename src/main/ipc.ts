@@ -69,6 +69,7 @@ export function createHandlers(s: Services): IpcHandlers {
       await s.http.historyWritten(); // Include the response of a send that just finished.
       return s.storage.history.listHistory(requestId);
     },
+    'history:get': (requestId, entryId) => s.storage.history.getHistoryEntry(requestId, entryId),
     'history:delete': async (requestIds) => {
       await s.storage.history.deleteHistory(requestIds);
       return undefined;

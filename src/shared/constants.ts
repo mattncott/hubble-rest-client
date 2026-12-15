@@ -30,6 +30,9 @@ export const MAX_HISTORY_ENTRIES = 20;
 /** Bodies stored in the response history are cut at this size. */
 export const MAX_HISTORY_BODY_BYTES = 1024 * 1024;
 
+/** Most expanded explorer rows remembered across launches (Settings.expandedIds). */
+export const MAX_EXPANDED_IDS = 5000;
+
 /** Most recent dialog-picked files main remembers (Settings.pickedFiles). */
 export const MAX_PICKED_FILES = 500;
 

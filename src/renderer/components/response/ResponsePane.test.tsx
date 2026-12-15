@@ -199,14 +199,16 @@ describe('ResponsePane history', () => {
 
   it('lists saved responses and shows one read-only with a banner, then the latest again', async () => {
     api.history.list.mockResolvedValue([entry('h1'), entry('h2', { error: 'down', status: 0 })]);
+    api.history.get.mockImplementation((_requestId, id) => Promise.resolve(entry(id)));
     show({ bodyText: '{"latest":true}' });
     fireEvent.click(screen.getByTestId('response-history-button'));
     expect(await screen.findByTestId('history-entry-1')).toBeTruthy();
     expect(screen.getByTestId('history-entry-1').textContent).toContain('Error');
     expect(api.history.list).toHaveBeenCalledWith('r1');
     fireEvent.click(screen.getByTestId('history-entry-0'));
+    expect(api.history.get).toHaveBeenCalledWith('r1', 'h1');
 
-    const banner = screen.getByTestId('history-banner');
+    const banner = await screen.findByTestId('history-banner');
     expect(banner.textContent).toContain('Viewing history from');
     expect(banner.textContent).toContain('GET {{base}}/items');
     const preview = () =>
@@ -226,6 +228,57 @@ describe('ResponsePane history', () => {
     expect(screen.getByTestId('response-truncated').textContent).toContain('1 MB');
     fireEvent.click(screen.getByTestId('history-back'));
     expect(useTabs.getState().viewing).toEqual({});
+  });
+
+  it('reports an entry that is gone or cannot be loaded', async () => {
+    api.history.list.mockResolvedValue([entry('h1')]);
+    render(<ResponsePane />);
+    fireEvent.click(screen.getByTestId('response-history-button'));
+    fireEvent.click(await screen.findByTestId('history-entry-0'));
+    await waitFor(() => {
+      expect(toasts()).toContain('error: That response is no longer in the history.');
+    });
+    api.history.get.mockRejectedValue(new Error('disk'));
+    fireEvent.click(screen.getByTestId('response-history-button'));
+    fireEvent.click(await screen.findByTestId('history-entry-0'));
+    await waitFor(() => {
+      expect(toasts()).toContain('error: Could not load the response: disk');
+    });
+    expect(screen.queryByTestId('history-banner')).toBeNull();
+  });
+
+  it('shows only the last pick, and never paints over a newer response', async () => {
+    api.history.list.mockResolvedValue([entry('h1'), entry('h2')]);
+    const pending = new Map<string, (e: HistoryEntry) => void>();
+    api.history.get.mockImplementation(
+      (_r, id) => new Promise((resolve) => pending.set(id, resolve)),
+    );
+    show({ bodyText: '{"latest":true}' });
+    const pick = async (i: number) => {
+      fireEvent.click(screen.getByTestId('response-history-button'));
+      fireEvent.click(await screen.findByTestId(`history-entry-${String(i)}`));
+    };
+    await pick(0);
+    await pick(1);
+    await act(async () => {
+      pending.get('h2')?.(entry('h2'));
+      pending.get('h1')?.(entry('h1')); // The slower, older pick arrives last.
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(useTabs.getState().viewing.r1?.id).toBe('h2');
+    });
+
+    // A pick still loading when a new response arrives is dropped.
+    await pick(0);
+    act(() => {
+      useTabs.setState({ responses: { r1: okResponse({ bodyText: '{"newer":true}' }) } });
+    });
+    await act(async () => {
+      pending.get('h1')?.(entry('h1'));
+      await Promise.resolve();
+    });
+    expect(useTabs.getState().viewing.r1?.id).toBe('h2');
   });
 
   it('says when there is no history, and reports a failed load', async () => {

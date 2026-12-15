@@ -1,7 +1,7 @@
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { pipeline, type Readable, type Transform } from 'node:stream';
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
+import { Duplex, pipeline, Readable } from 'node:stream';
+import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from 'node:zlib';
 
 /** The part of a fetch `Response` the engine reads. A real `Response` satisfies it (tests). */
 export interface TransportResponse {
@@ -41,10 +41,22 @@ export function deleteHeader(list: HeaderList, name: string): HeaderList {
 }
 
 /**
- * `body` is a string or bytes; `cookies` enables the jar (omitted for OAuth token requests).
- * Headers given as a `[name, value][]` list are sent in that order and case.
+ * A body streamed from disk, never held in memory. `open` is called for every hop, so a 307/308
+ * redirect sends it again from the start; `length` is its size in bytes (the Content-Length).
  */
-export type TransportInit = RequestInit & { cookies?: CookieHooks };
+export interface UploadBody {
+  open: () => Readable;
+  length: number;
+}
+
+/**
+ * `body` is a string or bytes, or `upload` a streamed body; `cookies` enables the jar (omitted
+ * for OAuth token requests). Headers given as a `[name, value][]` list are sent in that order
+ * and case.
+ */
+export type TransportInit = RequestInit & { cookies?: CookieHooks; upload?: UploadBody };
+
+type Body = string | Uint8Array | UploadBody;
 
 /** Sends one request: `nodeHttpFetch` in the app, a fake `fetch` in unit tests. */
 export type Transport = (url: URL, init: TransportInit) => Promise<TransportResponse>;
@@ -58,8 +70,18 @@ const DEFAULT_HEADERS = [
   ['Accept-Encoding', 'gzip, deflate, br'],
   ['User-Agent', 'hubble-rest-client'],
 ] as const;
-/** Request headers that must not leak to another origin on a redirect (as fetch does). */
-const CROSS_ORIGIN_DROP = ['authorization', 'proxy-authorization', 'cookie', 'host'];
+/**
+ * The only headers kept on a redirect to another origin: user headers can carry credentials under
+ * any name (X-Api-Key…), so everything else is dropped, Authorization, Cookie and Host included.
+ */
+const CROSS_ORIGIN_KEEP = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'accept',
+  'accept-encoding',
+  'user-agent',
+];
 const BODY_HEADERS = [
   'content-type',
   'content-length',
@@ -67,11 +89,10 @@ const BODY_HEADERS = [
   'content-language',
   'content-location',
 ];
-// ponytail: zlib-wrapped deflate only; add a raw-deflate fallback if a server needs it.
-const DECODERS: Partial<Record<string, () => Transform>> = {
+const DECODERS: Partial<Record<string, () => Duplex>> = {
   gzip: createGunzip,
   'x-gzip': createGunzip,
-  deflate: createInflate,
+  deflate: createDeflateDecoder,
   br: createBrotliDecompress,
 };
 const READABLE_ERRORS: Partial<Record<string, string>> = {
@@ -94,8 +115,9 @@ export async function nodeHttpFetch(url: URL, init: TransportInit): Promise<Tran
   let headers: HeaderList = Array.isArray(init.headers)
     ? init.headers.map(([name, value]): [string, string] => [name, value])
     : [...new Headers(init.headers)];
-  let body =
-    typeof init.body === 'string' || init.body instanceof Uint8Array ? init.body : undefined;
+  let body: Body | undefined =
+    init.upload ??
+    (typeof init.body === 'string' || init.body instanceof Uint8Array ? init.body : undefined);
   for (const [name, value] of DEFAULT_HEADERS) {
     if (getHeader(headers, name) === undefined) headers.push([name, value]);
   }
@@ -108,7 +130,10 @@ export async function nodeHttpFetch(url: URL, init: TransportInit): Promise<Tran
     .join('; ');
 
   for (let hop = 0; ; hop++) {
-    if (body !== undefined && getHeader(headers, 'content-length') === undefined) {
+    // A streamed body is framed by its own length, whatever the user set.
+    if (body !== undefined && isUpload(body)) {
+      headers = setHeader(headers, 'Content-Length', String(body.length));
+    } else if (body !== undefined && getHeader(headers, 'content-length') === undefined) {
       headers.push(['Content-Length', String(Buffer.byteLength(body))]);
     }
     if (cookies) {
@@ -132,6 +157,9 @@ export async function nodeHttpFetch(url: URL, init: TransportInit): Promise<Tran
     if (next.protocol !== 'http:' && next.protocol !== 'https:') {
       throw new Error(`Redirect to an unsupported protocol: ${next.protocol}`);
     }
+    if (url.protocol === 'https:' && next.protocol === 'http:') {
+      throw new Error('Refused to follow a redirect from HTTPS to HTTP');
+    }
     // fetch rules: 303 becomes GET (except HEAD), and so does a POST after 301/302.
     if ((status === 303 && method !== 'HEAD') || (status < 303 && method === 'POST')) {
       method = 'GET';
@@ -139,7 +167,7 @@ export async function nodeHttpFetch(url: URL, init: TransportInit): Promise<Tran
       for (const name of BODY_HEADERS) headers = deleteHeader(headers, name);
     }
     if (next.origin !== url.origin) {
-      for (const name of CROSS_ORIGIN_DROP) headers = deleteHeader(headers, name);
+      headers = headers.filter(([name]) => CROSS_ORIGIN_KEEP.includes(name.toLowerCase()));
       userCookie = '';
     }
     url = next;
@@ -150,7 +178,7 @@ function sendOnce(
   url: URL,
   method: string,
   headers: HeaderList,
-  body: string | Uint8Array | undefined,
+  body: Body | undefined,
   signal: AbortSignal,
 ): Promise<IncomingMessage> {
   return new Promise((resolve, reject) => {
@@ -172,14 +200,46 @@ function sendOnce(
     // Detach once the exchange is over: request failed, or the response ended or was destroyed.
     req.on('close', cleanup);
     req.on('response', (res) => {
-      res.on('close', cleanup);
+      res.on('close', () => {
+        cleanup();
+        // The server answered before the upload finished (an early 307, 401 or 413): stop
+        // sending, which also closes the file.
+        if (!req.writableFinished) req.destroy();
+      });
       resolve(res);
     });
     req.on('error', (err) => {
       reject(readableError(err, url));
     });
-    req.end(body);
+    if (body !== undefined && isUpload(body)) {
+      // Not pipeline: it would abort the request on a read error, reported as a reset. Here the
+      // read error itself rejects (via 'error'), and a request that ends closes the file.
+      const source = body.open();
+      source.on('error', (err) => {
+        req.destroy(new Error(`Cannot read file: ${err.message}`, { cause: err }));
+      });
+      // A file that changed size since it was measured would break the framing: a short body
+      // leaves the server waiting, a long one spills into the connection. Fail instead.
+      const changed = () => new Error('The file changed size while it was being sent');
+      let sent = 0;
+      source.on('data', (chunk: Buffer) => {
+        sent += chunk.byteLength;
+        // The request goes first, so the chunk pipe is about to write never reaches the wire.
+        if (sent > body.length) req.destroy(changed());
+      });
+      source.on('end', () => {
+        if (sent !== body.length) req.destroy(changed());
+      });
+      req.on('close', () => {
+        source.destroy();
+      });
+      source.pipe(req);
+    } else req.end(body);
   });
+}
+
+function isUpload(body: Body): body is UploadBody {
+  return typeof body === 'object' && 'open' in body;
 }
 
 function toResponse(res: IncomingMessage, method: string): TransportResponse {
@@ -196,6 +256,33 @@ function toResponse(res: IncomingMessage, method: string): TransportResponse {
   // stops early (truncation); errors reach the reader through the decoder.
   const stream: Readable = decoder ? pipeline(res, decoder, () => undefined) : res;
   return { status, statusText: res.statusMessage ?? '', headers, body: stream };
+}
+
+/**
+ * `deflate` should be zlib-wrapped (RFC 9110), but some servers send raw deflate. The first two
+ * bytes tell them apart, as browsers do: a zlib header is CM 8 with a check sum divisible by 31.
+ */
+function createDeflateDecoder(): Duplex {
+  return Duplex.from(async function* (source: AsyncIterable<Buffer>) {
+    const it = source[Symbol.asyncIterator]();
+    let head = Buffer.alloc(0);
+    while (head.length < 2) {
+      const next = await it.next();
+      if (next.done) break;
+      head = Buffer.concat([head, next.value]);
+    }
+    if (head.length === 0) return; // An empty body: inflating nothing would be an error.
+    const zlib =
+      head.length >= 2 && (head.readUInt8(0) & 0x0f) === 8 && head.readUInt16BE(0) % 31 === 0;
+    const inflate = zlib ? createInflate() : createInflateRaw();
+    const rest = async function* () {
+      yield head;
+      for (let next = await it.next(); !next.done; next = await it.next()) yield next.value;
+    };
+    // Source and inflate errors both end up on `inflate`, so they reach the reader.
+    pipeline(Readable.from(rest()), inflate, () => undefined);
+    yield* inflate;
+  });
 }
 
 /** Turns Node's network error codes into readable messages that keep the code. */

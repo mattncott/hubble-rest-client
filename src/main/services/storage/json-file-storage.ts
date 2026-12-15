@@ -8,6 +8,7 @@ import {
   type Auth,
   type Environment,
   type HistoryEntry,
+  type HistorySummary,
   type Id,
   type Project,
   type Settings,
@@ -17,8 +18,10 @@ import {
 import {
   environmentSchema,
   historyEntrySchema,
+  historySummarySchema,
   projectSchema,
   settingsSchema,
+  settingsShape,
 } from '../../../shared/schemas';
 import { upgradeBody } from '../import-export/postman';
 import type { SecretCipher } from '../secrets/types';
@@ -169,8 +172,29 @@ export class JsonFileStorage
 
   // ── History ───────────────────────────────────────────────────────────
 
-  listHistory(requestId: Id): Promise<HistoryEntry[]> {
-    return this.exclusive(() => this.readHistory(requestId));
+  listHistory(requestId: Id): Promise<HistorySummary[]> {
+    // The summary schema drops the sealed bodies: nothing is decrypted to list.
+    return this.exclusive(() =>
+      this.readHistory(requestId, (entries) =>
+        Promise.resolve(historySummarySchema.array().parse(entries)),
+      ),
+    );
+  }
+
+  async getHistoryEntry(requestId: Id, entryId: Id): Promise<HistoryEntry | null> {
+    const e = await this.exclusive(() =>
+      this.readHistory(requestId, (entries) =>
+        Promise.resolve(entries.find((x) => isRecord(x) && x.id === entryId)),
+      ),
+    );
+    if (!isRecord(e)) return null;
+    // Outside readHistory: one entry that cannot be unsealed or is invalid fails on its own,
+    // and the file (with every other entry) is kept.
+    return historyEntrySchema.parse({
+      ...e,
+      bodyText: await this.unsealValue(e.bodyText),
+      ...('bodyBase64' in e ? { bodyBase64: await this.unsealValue(e.bodyBase64) } : {}),
+    });
   }
 
   addHistory(requestId: Id, entry: HistoryEntry): Promise<void> {
@@ -273,37 +297,23 @@ export class JsonFileStorage
     return join(this.historyDir, `${id}.json`);
   }
 
-  /** An unreadable file (bad JSON, undecryptable, invalid) is moved aside: history starts over. */
-  private async readHistory(requestId: Id): Promise<HistoryEntry[]> {
+  /**
+   * Hands the stored (still sealed) entries to `parse`. An unreadable file (bad JSON, not a list,
+   * entries `parse` rejects) is moved aside: history starts over.
+   */
+  private async readHistory<T>(
+    requestId: Id,
+    parse: (entries: unknown[]) => Promise<T>,
+  ): Promise<T> {
     const path = this.historyPath(requestId);
     try {
-      return await this.parseHistory(path);
+      const raw = (await this.readDoc(path, 'history'))?.entries ?? [];
+      if (!Array.isArray(raw)) throw new Error('history entries are not a list');
+      return await parse(raw);
     } catch (err) {
       await this.moveAside(path, 'Unreadable history file, starting a new one:', err);
-      return [];
+      return parse([]);
     }
-  }
-
-  private async parseHistory(path: string): Promise<HistoryEntry[]> {
-    const raw = (await this.readDoc(path, 'history'))?.entries;
-    if (raw === undefined) return [];
-    return historyEntrySchema.array().parse(
-      Array.isArray(raw)
-        ? await Promise.all(
-            raw.map(async (e: unknown) =>
-              isRecord(e)
-                ? {
-                    ...e,
-                    bodyText: await this.unsealValue(e.bodyText),
-                    ...('bodyBase64' in e
-                      ? { bodyBase64: await this.unsealValue(e.bodyBase64) }
-                      : {}),
-                  }
-                : e,
-            ),
-          )
-        : raw,
-    );
   }
 
   /** Renames a damaged data file to `<name>.<time>.bad` (kept for recovery). Missing is fine. */
@@ -378,13 +388,20 @@ export class JsonFileStorage
     } catch (err) {
       console.error('Unreadable settings file, using defaults:', err);
     }
-    const parsed = settingsSchema.safeParse({
+    // Checked field by field: one invalid value falls back to its default, not every setting.
+    const merged: Record<string, unknown> = {
       ...DEFAULT_SETTINGS,
       ...(isRecord(stored) ? stored : {}),
-    });
-    if (!parsed.success)
-      console.error('Invalid settings file, using defaults:', parsed.error.message);
-    return { ...(parsed.success ? parsed.data : DEFAULT_SETTINGS), secretsEncrypted };
+    };
+    const settings = Object.fromEntries(
+      Object.entries(settingsShape.shape).map(([key, schema]) => {
+        const parsed = schema.safeParse(merged[key]);
+        if (parsed.success) return [key, parsed.data];
+        console.error(`Invalid setting ${key}, using the default:`, parsed.error.message);
+        return [key, DEFAULT_SETTINGS[key as keyof Settings]];
+      }),
+    ) as unknown as Settings;
+    return { ...settings, secretsEncrypted };
   }
 
   /** Reads and migrates a data file (secrets still sealed). Returns null if it does not exist. */

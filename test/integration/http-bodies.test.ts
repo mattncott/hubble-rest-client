@@ -2,11 +2,11 @@
  * Phase 2 bodies and auth on the wire: the real engine and transport against the local test
  * server. Files are read only when main recorded them as dialog-picked (Settings.pickedFiles).
  */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { HttpEngine } from '../../src/main/services/http-engine';
+import { HttpEngine, prepareRequest, toTransportInit } from '../../src/main/services/http-engine';
 import { VariableResolver } from '../../src/main/services/variable-resolver';
 import type { RequestDefinition } from '../../src/shared/models';
 import { makeEnvironment, makeRequest, variable } from '../support/builders';
@@ -134,10 +134,143 @@ describe('bodies on the wire', () => {
     expect(echo.headers['content-length']).toBe(String(raw.byteLength));
   });
 
+  it('frames multipart byte for byte as fetch would, with a Content-Length that matches', async () => {
+    const empty = join(dir, 'empty.bin');
+    const unicode = join(dir, 'résumé 名前.txt');
+    await writeFile(empty, '');
+    await writeFile(unicode, 'ünïcödé 😀');
+    await storage.settings.updateSettings({ pickedFiles: [photo, blob, empty, unicode] });
+    const fields: [string, string, 'text' | 'file'][] = [
+      ['naïve 名前', 'ünï 😀\r\nline\nlf\rcr', 'text'],
+      ['quote"cr\rlf\n', '', 'text'],
+      ['photo', photo, 'file'],
+      ['photo', blob, 'file'], // The same name twice.
+      ['empty', empty, 'file'],
+      ['ünï', unicode, 'file'],
+      ['last', 'x', 'text'],
+    ];
+    const echo = await echoOf({
+      body: {
+        type: 'multipart',
+        fields: fields.map(([key, value, kind]) => ({ key, value, kind, enabled: true })),
+      },
+    });
+    const type = String(echo.headers['content-type']);
+    const boundary = /boundary=(.+)$/.exec(type)?.[1] ?? 'missing';
+    const raw = Buffer.from(echo.bodyBase64, 'base64');
+    expect(echo.headers['content-length']).toBe(String(raw.byteLength));
+
+    // The same form encoded by the platform's FormData, with its boundary swapped for ours.
+    const form = new FormData();
+    for (const [key, value, kind] of fields) {
+      if (kind === 'text') form.append(key, value);
+      else form.append(key, new Blob([await readFile(value)]), basename(value));
+    }
+    const reference = new Response(form);
+    const theirs = /boundary=(.+)$/.exec(reference.headers.get('content-type') ?? '')?.[1] ?? '';
+    const expected = Buffer.from(await reference.arrayBuffer())
+      .toString('latin1')
+      .replaceAll(theirs, boundary);
+    expect(raw.toString('latin1')).toBe(expected);
+
+    // And a parser reads it back.
+    const parsed = await new Response(raw, { headers: { 'content-type': type } }).formData();
+    expect(parsed.get('naïve 名前')).toBe('ünï 😀\r\nline\r\nlf\r\ncr');
+    const photos = parsed.getAll('photo') as File[];
+    expect(photos.map((f) => f.name)).toEqual(['photo.png', 'blob.bin']);
+    expect((parsed.get('empty') as File).size).toBe(0);
+    const named = parsed.get('ünï') as File;
+    expect(named.name).toBe('résumé 名前.txt');
+    expect(await named.text()).toBe('ünïcödé 😀');
+    expect(parsed.get('last')).toBe('x');
+  });
+
+  it.each([307, 308])('re-sends a whole multipart body on a %i redirect', async (status) => {
+    const echo = await echoOf({
+      url: `{{base}}/redirect/${String(status)}?to=/echo`,
+      body: {
+        type: 'multipart',
+        fields: [
+          { key: 'a', value: 'b', kind: 'text', enabled: true },
+          { key: 'f', value: blob, kind: 'file', enabled: true },
+        ],
+      },
+    });
+    const raw = Buffer.from(echo.bodyBase64, 'base64');
+    expect(echo.headers['content-length']).toBe(String(raw.byteLength));
+    const type = String(echo.headers['content-type']);
+    const parsed = await new Response(raw, { headers: { 'content-type': type } }).formData();
+    expect(Buffer.from(await (parsed.get('f') as File).arrayBuffer())).toEqual(BYTES);
+  });
+
+  it.each([302, 303])('drops a file body on a %i after a POST', async (status) => {
+    const echo = await echoOf({
+      url: `{{base}}/redirect/${String(status)}?to=/echo`,
+      body: { type: 'binary', filePath: blob },
+    });
+    expect(echo).toMatchObject({ method: 'GET', body: '' });
+    expect(echo.headers['content-type']).toBeUndefined();
+  });
+
+  describe('a file that changes after the request was prepared', () => {
+    let path: string;
+    beforeEach(async () => {
+      path = join(dir, 'changing.bin');
+      await writeFile(path, 'ORIGINAL');
+    });
+    const bodies = (file: string): [string, RequestDefinition['body']][] => [
+      ['binary', { type: 'binary', filePath: file }],
+      [
+        'multipart',
+        {
+          type: 'multipart',
+          fields: [{ key: 'f', value: file, kind: 'file', enabled: true }],
+        },
+      ],
+    ];
+    const sendPrepared = async (body: RequestDefinition['body'], change: () => Promise<void>) => {
+      const { url, init } = await toTransportInit(
+        prepareRequest(makeRequest({ method: 'POST', url: `${server.url}/echo`, body })),
+        [path],
+      );
+      await change();
+      return nodeHttpFetch(url, { ...init, signal: AbortSignal.timeout(5000) });
+    };
+
+    it('fails readably when it was deleted, for binary and multipart', async () => {
+      for (const [, body] of bodies(path)) {
+        await writeFile(path, 'ORIGINAL');
+        await expect(sendPrepared(body, () => rm(path))).rejects.toThrow(/ENOENT/);
+      }
+    });
+
+    it.each([
+      ['shrank', () => truncate(path, 3)],
+      ['grew', () => appendFile(path, 'MORE')],
+    ])('fails fast when it %s, for binary and multipart', async (_label, change) => {
+      for (const [, body] of bodies(path)) {
+        await writeFile(path, 'ORIGINAL');
+        await expect(sendPrepared(body, change)).rejects.toThrow(
+          'The file changed size while it was being sent',
+        );
+      }
+    });
+  });
+
   it('sends a binary body byte for byte as application/octet-stream', async () => {
     const echo = await echoOf({ body: { type: 'binary', filePath: blob } });
     expect(Buffer.from(echo.bodyBase64, 'base64')).toEqual(BYTES);
     expect(echo.headers['content-type']).toBe('application/octet-stream');
+  });
+
+  it.each([307, 308])('re-sends a binary file on a %i redirect', async (status) => {
+    const echo = await echoOf({
+      url: `{{base}}/redirect/${String(status)}?to=/echo`,
+      body: { type: 'binary', filePath: blob },
+    });
+    expect(echo.method).toBe('POST');
+    expect(Buffer.from(echo.bodyBase64, 'base64')).toEqual(BYTES);
+    expect(echo.headers['content-length']).toBe(String(BYTES.byteLength));
   });
 
   it('never substitutes variables into file paths', async () => {

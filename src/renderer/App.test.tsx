@@ -64,6 +64,21 @@ describe('App', () => {
     expect(useUi.getState().expanded).toEqual({ p1: true });
   });
 
+  it('restores the saved expanded rows and saves changes to them', async () => {
+    api.settings.get.mockResolvedValue({ ...DEFAULT_SETTINGS, expandedIds: ['p2'] });
+    await renderApp();
+    expect(useUi.getState().expanded).toEqual({ p2: true });
+    act(() => {
+      useUi.getState().setExpanded('p1', true);
+      useUi.getState().setExpanded('p2', false);
+    });
+    expect(api.settings.update).toHaveBeenLastCalledWith({ expandedIds: ['p1'] });
+    act(() => {
+      useUi.getState().select(null); // Other UI changes do not save.
+    });
+    expect(api.settings.update).toHaveBeenCalledTimes(2);
+  });
+
   it('offers a restart when an update is downloaded, saving pending edits first', async () => {
     await renderApp();
     editRequest();

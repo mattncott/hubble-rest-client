@@ -54,6 +54,9 @@ const send = async (request: RequestDefinition, sendId = 's') => {
   await engine.historyWritten();
   return result;
 };
+/** The newest full entry (the list holds summaries only). */
+const latest = async (requestId: string) =>
+  storage.getHistoryEntry(requestId, (await storage.listHistory(requestId))[0]?.id ?? 'none');
 
 describe('response history', () => {
   it('stores the response with the URL as typed, and no request headers or auth', async () => {
@@ -68,7 +71,7 @@ describe('response history', () => {
     const result = await send(request);
     expect(result.status).toBe(200);
 
-    const [entry] = await storage.listHistory(request.id);
+    const entry = await latest(request.id);
     expect(entry).toMatchObject({
       method: 'POST',
       url: '{{base}}/echo?q={{token}}',
@@ -121,8 +124,8 @@ describe('response history', () => {
     expect(onDisk[2]).not.toContain(Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'));
     for (const file of onDisk) expect(file).toContain('"$enc"');
     // Read back unsealed.
-    expect((await storage.listHistory(echo.id))[0]?.bodyText).toContain('BODY-SECRET');
-    expect((await storage.listHistory(binary.id))[0]?.bodyBase64).toBe(
+    expect((await latest(echo.id))?.bodyText).toContain('BODY-SECRET');
+    expect((await latest(binary.id))?.bodyBase64).toBe(
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64'),
     );
   });
@@ -154,7 +157,7 @@ describe('response history', () => {
     expect(result.bodyText).toHaveLength(MAX_HISTORY_BODY_BYTES + 10);
     expect(result.truncated).toBe(false);
 
-    const [entry] = await storage.listHistory(request.id);
+    const entry = await latest(request.id);
     expect(entry?.bodyText).toHaveLength(MAX_HISTORY_BODY_BYTES);
     expect(entry).toMatchObject({ truncated: true, sizeBytes: MAX_HISTORY_BODY_BYTES + 10 });
   });
@@ -162,7 +165,7 @@ describe('response history', () => {
   it('cuts binary bodies too', async () => {
     const request = makeRequest({ url: '{{base}}/binary' });
     await send(request);
-    const [entry] = await storage.listHistory(request.id);
+    const entry = await latest(request.id);
     expect(Buffer.from(entry?.bodyBase64 ?? '', 'base64')).toHaveLength(256);
     expect(entry).toMatchObject({ bodyText: '', truncated: false });
   });

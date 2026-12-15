@@ -1,5 +1,8 @@
 import { EventEmitter, getEventListeners } from 'node:events';
 import * as http from 'node:http';
+import * as https from 'node:https';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startTestServer, type EchoBody, type TestServer } from '../../../test/support/test-server';
 import { MAX_RESPONSE_BYTES } from '../../shared/constants';
@@ -18,6 +21,10 @@ import { VariableResolver } from './variable-resolver';
 // The real `request`, wrapped so a test can make one call fail with a given network error code.
 vi.mock('node:http', async (importOriginal) => {
   const actual = await importOriginal<typeof http>();
+  return { ...actual, request: vi.fn(actual.request) };
+});
+vi.mock('node:https', async (importOriginal) => {
+  const actual = await importOriginal<typeof https>();
   return { ...actual, request: vi.fn(actual.request) };
 });
 
@@ -110,22 +117,49 @@ describe('nodeHttpFetch: redirects', () => {
     expect((await echoOf(res)).headers).toMatchObject({ authorization: 'Bearer t', cookie: 'a=1' });
   });
 
-  it('drops Authorization, Cookie and Host on a cross-origin redirect', async () => {
-    const res = await nodeHttpFetch(redirect(302, `${other.url}/echo`), {
+  it('drops every user header but the content and accept ones on a cross-origin redirect', async () => {
+    const res = await nodeHttpFetch(redirect(307, `${other.url}/echo`), {
+      method: 'POST',
+      body: 'x',
       headers: {
         authorization: 'Bearer t',
         'proxy-authorization': 'Basic x',
         cookie: 'a=1',
         host: 'custom.example',
-        'x-keep': 'yes',
+        'x-api-key': 'secret',
+        'content-type': 'text/plain',
+        accept: 'text/html',
+        'user-agent': 'mine',
       },
     });
     const { headers } = await echoOf(res);
     expect(headers.authorization).toBeUndefined();
     expect(headers['proxy-authorization']).toBeUndefined();
     expect(headers.cookie).toBeUndefined();
+    expect(headers['x-api-key']).toBeUndefined();
     expect(headers.host).toBe(new URL(other.url).host);
-    expect(headers['x-keep']).toBe('yes');
+    expect(headers).toMatchObject({
+      'content-type': 'text/plain',
+      'content-length': '1',
+      accept: 'text/html',
+      'user-agent': 'mine',
+      'accept-encoding': 'gzip, deflate, br',
+    });
+  });
+
+  it('keeps custom headers on a same-origin redirect', async () => {
+    const res = await nodeHttpFetch(redirect(302, '/echo'), { headers: { 'x-api-key': 'k' } });
+    expect((await echoOf(res)).headers['x-api-key']).toBe('k');
+  });
+
+  it('refuses to follow a redirect from HTTPS to HTTP', async () => {
+    // The first hop "is" https: it is served by the local http server.
+    vi.mocked(https.request).mockImplementationOnce(((u: URL, options: http.RequestOptions) =>
+      http.request(new URL(u.pathname + u.search, server.url), options)) as typeof https.request);
+    const start = `https://secure.test/redirect/302?to=${encodeURIComponent(`${server.url}/echo`)}`;
+    await expect(nodeHttpFetch(new URL(start), {})).rejects.toThrow(
+      'Refused to follow a redirect from HTTPS to HTTP',
+    );
   });
 
   it('gives up after 20 redirects', async () => {
@@ -146,11 +180,198 @@ describe('nodeHttpFetch: redirects', () => {
   });
 });
 
+describe('nodeHttpFetch: streamed uploads', () => {
+  const upload = (text: string) => {
+    const open = vi.fn(() => Readable.from([Buffer.from(text)]));
+    return { open, length: Buffer.byteLength(text) };
+  };
+
+  it('streams the body with its Content-Length', async () => {
+    const body = upload('streamed');
+    const echo = await echoOf(await nodeHttpFetch(at('/echo'), { method: 'PUT', upload: body }));
+    expect(echo).toMatchObject({ method: 'PUT', body: 'streamed' });
+    expect(echo.headers['content-length']).toBe('8');
+    expect(body.open).toHaveBeenCalledOnce();
+  });
+
+  it('frames a streamed body by its own length, whatever Content-Length the user set', async () => {
+    const echo = await echoOf(
+      await nodeHttpFetch(at('/echo'), {
+        method: 'POST',
+        headers: [['Content-Length', '999']],
+        upload: upload('six b!'),
+      }),
+    );
+    expect(echo.body).toBe('six b!');
+    expect(echo.headers['content-length']).toBe('6');
+  });
+
+  it.each([307, 308])('%i opens the body again for the next hop', async (status) => {
+    const body = upload('again');
+    const res = await nodeHttpFetch(redirect(status, '/echo'), { method: 'POST', upload: body });
+    expect(await echoOf(res)).toMatchObject({ method: 'POST', body: 'again' });
+    expect(body.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('303 drops a streamed body without opening it again', async () => {
+    const body = upload('dropped');
+    const res = await nodeHttpFetch(redirect(303, '/echo'), { method: 'POST', upload: body });
+    expect(await echoOf(res)).toMatchObject({ method: 'GET', body: '' });
+    expect(body.open).toHaveBeenCalledOnce();
+  });
+
+  it.each([301, 302])('%i turns a POST into a GET without opening the body again', async (s) => {
+    const body = upload('dropped');
+    const res = await nodeHttpFetch(redirect(s, '/echo'), { method: 'POST', upload: body });
+    const echo = await echoOf(res);
+    expect(echo).toMatchObject({ method: 'GET', body: '' });
+    expect(echo.headers['content-length']).toBeUndefined();
+    expect(body.open).toHaveBeenCalledOnce();
+  });
+
+  it('301 keeps a PUT and sends the streamed body again', async () => {
+    const body = upload('kept');
+    const res = await nodeHttpFetch(redirect(301, '/echo'), { method: 'PUT', upload: body });
+    expect(await echoOf(res)).toMatchObject({ method: 'PUT', body: 'kept' });
+    expect(body.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('a 307 to another origin re-sends the same body there, and nothing else', async () => {
+    const body = upload('moved');
+    const res = await nodeHttpFetch(redirect(307, `${other.url}/echo`), {
+      method: 'POST',
+      upload: body,
+    });
+    const echo = await echoOf(res);
+    expect(echo).toMatchObject({ method: 'POST', body: 'moved' });
+    expect(echo.headers['content-length']).toBe('5');
+  });
+
+  it('fails the request when the body cannot be read', async () => {
+    const failing = new Readable({
+      read() {
+        this.destroy(new Error('disk gone'));
+      },
+    });
+    await expect(
+      nodeHttpFetch(at('/echo'), { method: 'POST', upload: { open: () => failing, length: 9 } }),
+    ).rejects.toThrow('Cannot read file: disk gone');
+  });
+
+  // Without the check a short body leaves the server waiting until the timeout, and a long one
+  // spills into the connection as a second request.
+  it.each([
+    ['shorter', 'short', 10],
+    ['longer', 'much too long', 4],
+  ])('fails at once when the body is %s than its Content-Length', async (_label, text, length) => {
+    const started = Date.now();
+    await expect(
+      nodeHttpFetch(at('/echo'), {
+        method: 'POST',
+        upload: { open: () => Readable.from([Buffer.from(text)]), length },
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toThrow('The file changed size while it was being sent');
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
+  it('never puts bytes past the Content-Length on the wire when the file grew', async () => {
+    // A raw socket server: it records every byte and never answers.
+    const received: Buffer[] = [];
+    let closed!: () => void;
+    const done = new Promise<void>((resolve) => (closed = resolve));
+    const tcp = createTcpServer((socket) => {
+      socket.on('data', (d) => received.push(d));
+      socket.on('close', closed);
+    });
+    await new Promise<void>((resolve) => tcp.listen(0, '127.0.0.1', resolve));
+    const { port } = tcp.address() as AddressInfo;
+    // The declared 4 bytes go out first (headers and all), then the file "grows".
+    const grown = async function* () {
+      yield Buffer.from('abcd');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      yield Buffer.from('GET /second HTTP/1.1\r\nHost: x\r\n\r\n');
+    };
+    try {
+      await expect(
+        nodeHttpFetch(new URL(`http://127.0.0.1:${String(port)}/up`), {
+          method: 'POST',
+          upload: { open: () => Readable.from(grown()), length: 4 },
+        }),
+      ).rejects.toThrow('The file changed size');
+      await done;
+    } finally {
+      tcp.close();
+    }
+    const wire = Buffer.concat(received).toString();
+    const bodyStart = wire.indexOf('\r\n\r\n');
+    const sentBody = bodyStart === -1 ? '' : wire.slice(bodyStart + 4);
+    expect(sentBody.length).toBeLessThanOrEqual(4);
+    expect(wire).not.toContain('/second');
+  });
+
+  it('stops sending and closes the file when the server answers before the upload ends', async () => {
+    let destroyed!: () => void;
+    const closedFile = new Promise<void>((resolve) => (destroyed = resolve));
+    // An endless "file": without the fix it is read (and sent) forever.
+    const endless = new Readable({
+      read() {
+        this.push(Buffer.alloc(64 * 1024));
+      },
+      destroy(err, cb) {
+        destroyed();
+        cb(err);
+      },
+    });
+    const res = await nodeHttpFetch(at('/status/413'), {
+      method: 'POST',
+      upload: { open: () => endless, length: 1e12 },
+    });
+    expect(res.status).toBe(413);
+    await bodyText(res);
+    await closedFile;
+    expect(endless.destroyed).toBe(true);
+  });
+});
+
 describe('nodeHttpFetch: response bodies', () => {
   it.each(['gzip', 'x-gzip', 'deflate', 'br'])('decodes %s', async (encoding) => {
     const res = await nodeHttpFetch(at(`/encoded/${encoding}`), {});
     expect(res.headers.get('content-encoding')).toBe(encoding);
     expect(JSON.parse(await bodyText(res))).toEqual({ encoded: encoding });
+  });
+
+  it('decodes deflate sent raw, without the zlib wrapper', async () => {
+    const res = await nodeHttpFetch(at('/encoded/deflate?as=raw'), {});
+    expect(JSON.parse(await bodyText(res))).toEqual({ encoded: 'deflate' });
+  });
+
+  it('reports a deflate body that is neither zlib nor raw deflate as an error', async () => {
+    const res = await nodeHttpFetch(at('/encoded/deflate?as=plain'), {});
+    await expect(bodyText(res)).rejects.toThrow();
+  });
+
+  it('decodes zlib deflate whose first chunk is one byte (the header spans chunks)', async () => {
+    const res = await nodeHttpFetch(at('/encoded/deflate?as=split'), {});
+    expect(JSON.parse(await bodyText(res))).toEqual({ encoded: 'deflate' });
+  });
+
+  it.each([
+    ['a truncated zlib body', 'cut'],
+    ['gzip bytes labelled deflate', 'gzip'],
+  ])('fails on %s instead of returning partial or garbled text', async (_label, as) => {
+    const res = await nodeHttpFetch(at(`/encoded/deflate?as=${as}`), {});
+    await expect(bodyText(res)).rejects.toThrow();
+  });
+
+  it('fails on a truncated gzip body', async () => {
+    const res = await nodeHttpFetch(at('/encoded/gzip?as=cut'), {});
+    await expect(bodyText(res)).rejects.toThrow('unexpected end of file');
+  });
+
+  it('decodes an empty deflate body to nothing', async () => {
+    const res = await nodeHttpFetch(at('/encoded/deflate?status=200&as=empty'), {});
+    expect(await bodyText(res)).toBe('');
   });
 
   it('leaves an unknown encoding alone', async () => {
@@ -330,6 +551,21 @@ describe('nodeHttpFetch: connection cleanup', () => {
     await expect(bodyText(res)).rejects.toThrow('incorrect header check');
     await expectReleased('corrupt', signal);
   });
+
+  it.each(['deflate', 'raw'])(
+    'closes the connection when the reader stops early in a %s body',
+    async (enc) => {
+      const { signal } = new AbortController();
+      const res = await nodeHttpFetch(at(`/gzip-stream?id=early-${enc}&enc=${enc}`), { signal });
+      let received = 0;
+      for await (const chunk of res.body ?? []) {
+        received += chunk.byteLength;
+        if (received > 1_000_000) break;
+      }
+      expect(received).toBeGreaterThan(1_000_000);
+      await expectReleased(`early-${enc}`, signal);
+    },
+  );
 
   it('closes the connection when the engine truncates a body at its size cap', async () => {
     // The 50 MB cap is a constant, but gzip-compressed zeros reach it from about 50 KB on the

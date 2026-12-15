@@ -66,6 +66,7 @@ export function installFakeApi() {
     },
     history: {
       list: vi.fn<HubbleApi['history']['list']>().mockResolvedValue([]),
+      get: vi.fn<HubbleApi['history']['get']>().mockResolvedValue(null),
       delete: vi.fn<HubbleApi['history']['delete']>().mockResolvedValue(undefined),
     },
     cookies: {

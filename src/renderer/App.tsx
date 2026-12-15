@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { MAX_EXPANDED_IDS } from '../shared/constants';
 import type { UpdateState } from '../shared/models';
 import { api } from './api';
 import { ActivityBar } from './components/ActivityBar';
@@ -64,14 +65,28 @@ export function App() {
   useShortcuts();
 
   useEffect(() => {
+    let cancelled = false;
+    let stopSavingExpanded = (): void => undefined;
     void (async () => {
       await useWorkspace.getState().load();
+      // Unmounted while loading (StrictMode mounts twice). TS cannot see the cleanup set it.
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
+      if (cancelled) return;
       const loadedSettings = useWorkspace.getState().settings;
       setSidebar(loadedSettings.sidebarWidth);
       setRatio(loadedSettings.requestPaneRatio);
       useTabs.getState().restore(loadedSettings.openTabs, loadedSettings.activeTabRequestId);
+      const { expandedIds } = loadedSettings;
       const first = useWorkspace.getState().projects[0];
-      if (first) useUi.getState().setExpanded(first.id, true);
+      if (expandedIds) {
+        useUi.setState({ expanded: Object.fromEntries(expandedIds.map((id) => [id, true])) });
+      } else if (first) useUi.getState().setExpanded(first.id, true);
+      // Expanded projects and folders survive a restart.
+      stopSavingExpanded = useUi.subscribe((s, prev) => {
+        if (s.expanded === prev.expanded) return;
+        const ids = Object.keys(s.expanded).filter((id) => s.expanded[id]);
+        void useWorkspace.getState().updateSettings({ expandedIds: ids.slice(-MAX_EXPANDED_IDS) });
+      });
     })();
     void api()
       .app.info()
@@ -79,7 +94,7 @@ export function App() {
         setVersion(info.version);
       });
     void api().updates.getState().then(setUpdate);
-    return api().events.onUpdateState((state) => {
+    const stopUpdates = api().events.onUpdateState((state) => {
       setUpdate(state);
       if (state.state === 'downloaded') {
         useUi.getState().toast('info', `Update ${state.version} is ready.`, {
@@ -88,6 +103,11 @@ export function App() {
         });
       }
     });
+    return () => {
+      cancelled = true;
+      stopUpdates();
+      stopSavingExpanded();
+    };
   }, []);
 
   // Debounced saves would be lost on close: hold the close, write them, then close again.

@@ -4,6 +4,7 @@ import type { Channel, IpcArgs } from './ipc-contract';
 import type {
   Environment,
   HistoryEntry,
+  HistorySummary,
   KeyValue,
   MultipartField,
   Project,
@@ -13,6 +14,7 @@ import type {
 } from './models';
 import {
   ID_PATTERN,
+  MAX_EXPANDED_IDS,
   MAX_IMPORT_BYTES,
   MAX_PICKED_FILES,
   MAX_SAVE_BODY_BYTES,
@@ -132,7 +134,8 @@ export const environmentSchema: z.ZodType<Environment> = z.object({
   variables: z.array(variableSchema),
 });
 
-const settingsShape = z.object({
+/** The object schema behind `settingsSchema`: storage checks each field on its own. */
+export const settingsShape = z.object({
   activeEnvironmentId: id.nullable(),
   themeId: z.string().min(1).max(100),
   requestTimeoutMs: z.number().int().min(0).max(3_600_000),
@@ -145,12 +148,26 @@ const settingsShape = z.object({
   saveHistory: z.boolean(),
   cookiesEnabled: z.boolean(),
   pickedFiles: z.array(filePath).max(MAX_PICKED_FILES),
+  windowBounds: z
+    .object({
+      x: z.number().int(),
+      y: z.number().int(),
+      width: z.number().int().min(0).max(100_000),
+      height: z.number().int().min(0).max(100_000),
+      maximized: z.boolean(),
+    })
+    .nullable(),
+  expandedIds: z.array(id).max(MAX_EXPANDED_IDS).nullable(),
 });
 
 export const settingsSchema: z.ZodType<Settings> = settingsShape;
 
-/** Settings the renderer may change. `secretsEncrypted` and `pickedFiles` are owned by main. */
-const patchShape = settingsShape.omit({ secretsEncrypted: true, pickedFiles: true }).shape;
+/** Settings the renderer may change. `secretsEncrypted`, `pickedFiles`, `windowBounds`: main's. */
+const patchShape = settingsShape.omit({
+  secretsEncrypted: true,
+  pickedFiles: true,
+  windowBounds: true,
+}).shape;
 type PatchShape = typeof patchShape;
 // `.partial()` would allow explicit `undefined` values; exactOptional matches `Partial<Settings>`.
 export const settingsPatchSchema: z.ZodType<Partial<Settings>> = z.object(
@@ -159,7 +176,7 @@ export const settingsPatchSchema: z.ZodType<Partial<Settings>> = z.object(
   },
 );
 
-export const historyEntrySchema: z.ZodType<HistoryEntry> = z.object({
+const historyEntryShape = z.object({
   id,
   timestamp: z.string(),
   method: z.string(),
@@ -174,6 +191,21 @@ export const historyEntrySchema: z.ZodType<HistoryEntry> = z.object({
   timeMs: z.number(),
   truncated: z.boolean(),
   error: z.string().exactOptional(),
+});
+
+export const historyEntrySchema: z.ZodType<HistoryEntry> = historyEntryShape;
+
+/** Parsing a stored entry with it drops the headers and (sealed) body without reading them. */
+export const historySummarySchema: z.ZodType<HistorySummary> = historyEntryShape.pick({
+  id: true,
+  timestamp: true,
+  method: true,
+  url: true,
+  status: true,
+  statusText: true,
+  sizeBytes: true,
+  timeMs: true,
+  error: true,
 });
 
 const none = z.tuple([]);
@@ -202,6 +234,7 @@ export const ipcArgSchemas: { [C in Channel]: z.ZodType<IpcArgs<C>> } = {
   'oauth:getToken': requestArgs,
   'oauth:cancel': z.tuple([id]),
   'history:list': z.tuple([id]),
+  'history:get': z.tuple([id, id]),
   'history:delete': z.tuple([z.array(id).max(100_000).nullable()]),
   'cookies:list': none,
   'cookies:delete': z.tuple([

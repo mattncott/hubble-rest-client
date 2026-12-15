@@ -16,7 +16,7 @@ import {
   MAX_RESPONSE_BYTES,
 } from '../../shared/constants';
 import type { Auth, KeyValue, OAuth2Auth, RequestDefinition } from '../../shared/models';
-import type { CookieHooks } from './http-transport';
+import type { CookieHooks, TransportInit } from './http-transport';
 import { HttpEngine, prepareRequest, toTransportInit } from './http-engine';
 import { VariableResolver } from './variable-resolver';
 
@@ -264,10 +264,19 @@ describe('toTransportInit', () => {
   });
   const prepared = (body: RequestDefinition['body']) =>
     prepareRequest(makeRequest({ method: 'POST', body }));
+  /** Reads the streamed body the way the transport would, once per hop. */
+  const uploaded = async (init: TransportInit): Promise<string> => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of init.upload?.open() ?? []) chunks.push(Buffer.from(chunk as Buffer));
+    return Buffer.concat(chunks).toString();
+  };
 
-  it('reads a binary body only from a picked file', async () => {
+  it('streams a binary body only from a picked file, with its size', async () => {
     const { init } = await toTransportInit(prepared({ type: 'binary', filePath: file }), [file]);
-    expect(Buffer.from(init.body as Uint8Array).toString()).toBe('FILEDATA');
+    expect(init.body).toBeUndefined(); // Not read into memory.
+    expect(init.upload?.length).toBe(8);
+    expect(await uploaded(init)).toBe('FILEDATA');
+    expect(await uploaded(init)).toBe('FILEDATA'); // Opened again for a redirect hop.
     expect(init.redirect).toBe('follow');
     await expect(toTransportInit(prepared({ type: 'binary', filePath: file }), [])).rejects.toThrow(
       'File not allowed',
@@ -276,14 +285,18 @@ describe('toTransportInit', () => {
     await expect(
       toTransportInit(prepared({ type: 'binary', filePath: missing }), [missing]),
     ).rejects.toThrow('Cannot read file');
+    await expect(
+      toTransportInit(prepared({ type: 'binary', filePath: dir }), [dir]),
+    ).rejects.toThrow(`Cannot read file ${dir}: not a file`);
   });
 
-  it('encodes multipart with a matching boundary', async () => {
+  it('streams multipart with a matching boundary and its exact length', async () => {
     const { init } = await toTransportInit(
       prepared({
         type: 'multipart',
         fields: [
-          { key: 'note', value: 'hi', kind: 'text', enabled: true },
+          { key: 'note', value: 'hi\nthere', kind: 'text', enabled: true },
+          { key: 'a"b\r', value: 'é', kind: 'text', enabled: true },
           { key: 'doc', value: file, kind: 'file', enabled: true },
         ],
       }),
@@ -291,13 +304,17 @@ describe('toTransportInit', () => {
     );
     const type = new Headers(init.headers).get('content-type') ?? '';
     const boundary = /boundary=(.+)$/.exec(type)?.[1] ?? 'missing';
-    const text = Buffer.from(init.body as Uint8Array).toString();
+    const text = await uploaded(init);
     expect(type).toMatch(/^multipart\/form-data; boundary=/);
     expect(text).toContain(`--${boundary}\r\n`);
-    expect(text).toContain('name="note"\r\n\r\nhi\r\n');
-    expect(text).toContain('name="doc"; filename="data.bin"');
-    expect(text).toContain('FILEDATA');
-    expect(text.trimEnd().endsWith(`--${boundary}--`)).toBe(true);
+    expect(text).toContain('name="note"\r\n\r\nhi\r\nthere\r\n');
+    expect(text).toContain('name="a%22b%0D%0A"\r\n\r\né\r\n');
+    expect(text).toContain(
+      'name="doc"; filename="data.bin"\r\nContent-Type: application/octet-stream\r\n\r\nFILEDATA\r\n',
+    );
+    expect(text.endsWith(`--${boundary}--\r\n`)).toBe(true);
+    expect(init.upload?.length).toBe(Buffer.byteLength(text));
+    expect(await uploaded(init)).toBe(text);
   });
 });
 
@@ -546,6 +563,12 @@ describe('HttpEngine.send', () => {
       await engine.historyWritten();
       return result;
     };
+    /** The newest full entry (the list holds summaries only). */
+    const latest = async (requestId: string) =>
+      storage.history.getHistoryEntry(
+        requestId,
+        (await storage.history.listHistory(requestId))[0]?.id ?? 'none',
+      );
 
     it('stores the unresolved request and the response, newest first', async () => {
       await storage.workspace.saveProject(
@@ -561,7 +584,7 @@ describe('HttpEngine.send', () => {
       });
       const engine = engineWith(replying(() => new Response('pong', { status: 201 })));
       await recorded(engine, request);
-      const [entry] = await storage.history.listHistory('r1');
+      const entry = await latest('r1');
       expect(entry).toMatchObject({
         method: 'POST',
         url: 'http://{{h}}/a?q={{h}}',
@@ -593,7 +616,7 @@ describe('HttpEngine.send', () => {
     it('caps stored text and binary bodies at 1 MB', async () => {
       const big = 'a'.repeat(MAX_HISTORY_BODY_BYTES + 10);
       await recorded(engineWith(replying(() => new Response(big))), makeRequest({ id: 't' }));
-      const [text] = await storage.history.listHistory('t');
+      const text = await latest('t');
       expect(text?.bodyText.length).toBe(MAX_HISTORY_BODY_BYTES);
       expect(text?.truncated).toBe(true);
 
@@ -603,7 +626,7 @@ describe('HttpEngine.send', () => {
         engineWith(replying(() => new Response(bin, { headers }))),
         makeRequest({ id: 'b' }),
       );
-      const [binary] = await storage.history.listHistory('b');
+      const binary = await latest('b');
       expect(Buffer.from(binary?.bodyBase64 ?? '', 'base64').byteLength).toBeLessThanOrEqual(
         MAX_HISTORY_BODY_BYTES + 2,
       );
@@ -658,7 +681,7 @@ describe('HttpEngine.send', () => {
         engineWith(replying(() => new Response('ok', { headers }))),
         makeRequest({ id: 'sc' }),
       );
-      const [entry] = await storage.history.listHistory('sc');
+      const entry = await latest('sc');
       expect(entry?.headers).toEqual([
         ['content-type', 'text/plain;charset=UTF-8'],
         ['x-kept', '1'],

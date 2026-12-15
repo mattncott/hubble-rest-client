@@ -3,7 +3,7 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import CodeMirror from '@uiw/react-codemirror';
 import { useState } from 'react';
-import type { HistoryEntry, ResponseResult } from '../../../shared/models';
+import type { HistoryEntry, HistorySummary, ResponseResult } from '../../../shared/models';
 import { api, errorText } from '../../api';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
@@ -100,7 +100,16 @@ export function ResponsePane() {
   );
 }
 
-/** Lists the request's saved responses (loaded when opened); picking one shows it. */
+/** Bumped by every history pick; a pick that is no longer the latest is not shown. */
+let latestPick = 0;
+
+/** What a history pick must not paint over: the tab's send, response and viewed entry. */
+function tabState(requestId: string): unknown[] {
+  const s = useTabs.getState();
+  return [s.sending[requestId], s.responses[requestId], s.viewing[requestId]];
+}
+
+/** Lists the request's saved responses (loaded when opened); picking one loads and shows it. */
 function HistoryButton({
   requestId,
   viewing,
@@ -108,7 +117,9 @@ function HistoryButton({
   requestId: string;
   viewing: HistoryEntry | undefined;
 }) {
-  const [menu, setMenu] = useState<{ x: number; y: number; entries: HistoryEntry[] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; entries: HistorySummary[] } | null>(
+    null,
+  );
   const open = async (rect: DOMRect): Promise<void> => {
     try {
       const entries = await api().history.list(requestId);
@@ -118,12 +129,24 @@ function HistoryButton({
     }
   };
   const { viewHistory } = useTabs.getState();
+  const show = async (entryId: string): Promise<void> => {
+    const pick = ++latestPick;
+    const tab = tabState(requestId);
+    try {
+      const entry = await api().history.get(requestId, entryId);
+      // A newer pick, a send, a new response or "Latest response" while loading wins.
+      const now = tabState(requestId);
+      if (pick !== latestPick || now.some((v, i) => v !== tab[i])) return;
+      if (entry) viewHistory(requestId, entry);
+      else useUi.getState().toast('error', 'That response is no longer in the history.');
+    } catch (err) {
+      useUi.getState().toast('error', `Could not load the response: ${errorText(err)}`);
+    }
+  };
   const items: MenuItem[] = (menu?.entries ?? []).map((entry, i) => ({
     label: `${time(entry.timestamp)} · ${entry.error ? 'Error' : String(entry.status)} · ${formatMs(entry.timeMs)}`,
     testId: `history-entry-${String(i)}`,
-    onSelect: () => {
-      viewHistory(requestId, entry);
-    },
+    onSelect: () => void show(entry.id),
   }));
   if (items.length === 0) {
     items.push({

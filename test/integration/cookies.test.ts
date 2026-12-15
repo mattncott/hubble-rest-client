@@ -121,7 +121,7 @@ describe('cookie jar on the wire', () => {
 });
 
 describe('cookie persistence', () => {
-  it('persists cookies with sealed values and loads them in a new session', async () => {
+  it('persists cookies with sealed values; a new session loads only persistent ones', async () => {
     await get(
       setCookie(server.url, [
         'session=PLAINTEXT-SESSION; Path=/; HttpOnly',
@@ -134,9 +134,7 @@ describe('cookie persistence', () => {
     expect(JSON.parse(onDisk)).toMatchObject({ schemaVersion: 1 });
 
     open(); // A new app session: fresh storage, jar and engine on the same folder.
-    expect(await cookieAt(`${server.url}/echo`)).toBe(
-      'session=PLAINTEXT-SESSION; kept=PLAINTEXT-KEPT',
-    );
+    expect(await cookieAt(`${server.url}/echo`)).toBe('kept=PLAINTEXT-KEPT');
   });
 
   it.each([
@@ -161,12 +159,15 @@ describe('cookie persistence', () => {
   });
 
   it('lists cookies without their values; delete and clear persist', async () => {
-    await get(setCookie(server.url, ['a=VALUE-A; Path=/', 'b=VALUE-B; Path=/; Secure']));
+    await get(
+      setCookie(server.url, ['a=VALUE-A; Path=/; Max-Age=3600', 'b=VALUE-B; Path=/; Secure']),
+    );
     const list = await jar.list();
     expect(JSON.stringify(list)).not.toContain('VALUE-');
     expect(list).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ domain: '127.0.0.1', path: '/', name: 'a', expires: null }),
+        expect.objectContaining({ domain: '127.0.0.1', path: '/', name: 'a' }),
+        expect.objectContaining({ name: 'b', expires: null }),
       ]),
     );
 

@@ -1,4 +1,11 @@
-import type { Environment, HistoryEntry, Id, Project, Settings } from '../../../shared/models';
+import type {
+  Environment,
+  HistoryEntry,
+  HistorySummary,
+  Id,
+  Project,
+  Settings,
+} from '../../../shared/models';
 
 export interface WorkspaceRepository {
   /** Every project with its full tree. */
@@ -24,8 +31,10 @@ export interface SettingsRepository {
 }
 
 export interface HistoryRepository {
-  /** Newest first; empty when the request has no history. */
-  listHistory(requestId: Id): Promise<HistoryEntry[]>;
+  /** Newest first, without headers and bodies; empty when the request has no history. */
+  listHistory(requestId: Id): Promise<HistorySummary[]>;
+  /** One full entry (body unsealed), or null when there is no such entry. */
+  getHistoryEntry(requestId: Id, entryId: Id): Promise<HistoryEntry | null>;
   /** Prepends the entry and keeps the newest MAX_HISTORY_ENTRIES. */
   addHistory(requestId: Id, entry: HistoryEntry): Promise<void>;
   /** Deletes the history of these requests, or all history when null. */

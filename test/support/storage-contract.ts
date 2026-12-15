@@ -185,6 +185,29 @@ export function describeStorageContract(
         expect((await storage.history.listHistory('r1')).map((e) => e.id)).toEqual(['b', 'a']);
       });
 
+      it('lists summaries and gets one full entry by id', async () => {
+        await storage.history.addHistory('r1', { ...entry('a'), error: 'down' });
+        expect(await storage.history.listHistory('r1')).toEqual([
+          {
+            id: 'a',
+            timestamp: entry('a').timestamp,
+            method: entry('a').method,
+            url: '{{base}}/x',
+            status: 200,
+            statusText: 'OK',
+            sizeBytes: 2,
+            timeMs: 5,
+            error: 'down',
+          },
+        ]);
+        expect(await storage.history.getHistoryEntry('r1', 'a')).toEqual({
+          ...entry('a'),
+          error: 'down',
+        });
+        expect(await storage.history.getHistoryEntry('r1', 'b')).toBeNull();
+        expect(await storage.history.getHistoryEntry('r2', 'a')).toBeNull();
+      });
+
       it(`keeps only the newest ${String(MAX_HISTORY_ENTRIES)}`, async () => {
         for (let i = 0; i <= MAX_HISTORY_ENTRIES; i++) {
           await storage.history.addHistory('r1', entry(`e${String(i)}`));

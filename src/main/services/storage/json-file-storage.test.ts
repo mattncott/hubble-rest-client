@@ -93,19 +93,17 @@ describe('JsonFileStorage history bodies and cookie discard', () => {
 
   it('reads plain-text bodies written before they were sealed', async () => {
     await write('history/r1.json', { schemaVersion: 1, entries: [{ ...entry, bodyText: 'old' }] });
-    expect((await storage.listHistory('r1'))[0]?.bodyText).toBe('old');
+    expect((await storage.getHistoryEntry('r1', 'h1'))?.bodyText).toBe('old');
   });
 
   it.each([
     ['invalid JSON', '{ nope'],
     ['not a list', { schemaVersion: 1, entries: 'nope' }],
     ['an invalid entry', { schemaVersion: 1, entries: [7] }],
-    [
-      'an undecryptable body',
-      { schemaVersion: 1, entries: [{ ...entry, bodyText: { $enc: 'bm9wZQ==' } }] },
-    ],
   ])('moves a history file with %s aside and starts over', async (_, content) => {
     await write('history/r1.json', content);
+    // A sealed body is only read when its entry is opened.
+    expect(await storage.getHistoryEntry('r1', 'h1')).toBeNull();
     expect(await storage.listHistory('r1')).toEqual([]);
     const files = await readdir(join(dataDir, 'history'));
     expect(files.filter((f) => f.endsWith('.bad'))).toHaveLength(1);
@@ -116,6 +114,25 @@ describe('JsonFileStorage history bodies and cookie discard', () => {
     // Writing works again afterwards.
     await storage.addHistory('r1', { ...entry, id: 'new' });
     expect((await storage.listHistory('r1')).map((e) => e.id)).toEqual(['new']);
+  });
+
+  it('lists and opens the other entries when one stored body cannot be unsealed', async () => {
+    const sealed = new JsonFileStorage(dataDir, new FakeCipher());
+    await sealed.addHistory('r1', { ...entry, id: 'good', bodyText: 'fine' });
+    const file = join(dataDir, 'history', 'r1.json');
+    const doc = JSON.parse(await readFile(file, 'utf8')) as { entries: unknown[] };
+    doc.entries.push({ ...entry, id: 'bad', bodyText: { $enc: 'bm9wZQ==' } });
+    await writeFile(file, JSON.stringify(doc));
+    expect((await sealed.listHistory('r1')).map((e) => e.id)).toEqual(['good', 'bad']);
+    expect((await sealed.getHistoryEntry('r1', 'good'))?.bodyText).toBe('fine');
+    // The bad entry fails on its own; the file is not moved aside.
+    await expect(sealed.getHistoryEntry('r1', 'bad')).rejects.toThrow();
+    expect((await sealed.listHistory('r1')).map((e) => e.id)).toEqual(['good', 'bad']);
+    expect((await readdir(join(dataDir, 'history'))).filter((f) => f.endsWith('.bad'))).toEqual([]);
+    // An entry id is only looked up in its own request's file.
+    await sealed.addHistory('r2', { ...entry, id: 'other' });
+    expect(await sealed.getHistoryEntry('r1', 'other')).toBeNull();
+    expect(await sealed.getHistoryEntry('r2', 'good')).toBeNull();
   });
 
   it('adds an entry without unsealing the stored ones, keeping the newest 20', async () => {
@@ -129,18 +146,23 @@ describe('JsonFileStorage history bodies and cookie discard', () => {
     expect(decrypt).not.toHaveBeenCalled();
     expect(encrypt).toHaveBeenCalledOnce();
     const list = await spied.listHistory('r1');
+    expect(decrypt).not.toHaveBeenCalled(); // Listing reads no bodies either.
     expect(list).toHaveLength(20);
-    expect(list.slice(0, 2).map((e) => [e.id, e.bodyText])).toEqual([
-      ['last', 'x'],
-      ['e24', 'b24'],
-    ]);
+    expect(list.slice(0, 2).map((e) => e.id)).toEqual(['last', 'e24']);
+    expect(list[0]).not.toHaveProperty('bodyText');
+    expect((await spied.getHistoryEntry('r1', 'e24'))?.bodyText).toBe('b24');
+    expect(decrypt).toHaveBeenCalledOnce();
+    expect(await spied.getHistoryEntry('r1', 'gone')).toBeNull();
   });
 
   it('stores bodies as $plain without a keyring', async () => {
     const plain = new JsonFileStorage(dataDir, new FakeCipher(false));
     await plain.addHistory('r1', { ...entry, bodyText: '', bodyBase64: 'AAE=' });
     expect(await readFile(join(dataDir, 'history', 'r1.json'), 'utf8')).toContain('"$plain"');
-    expect((await plain.listHistory('r1'))[0]).toMatchObject({ bodyText: '', bodyBase64: 'AAE=' });
+    expect(await plain.getHistoryEntry('r1', 'h1')).toMatchObject({
+      bodyText: '',
+      bodyBase64: 'AAE=',
+    });
   });
 
   it('moves the cookie file aside on discard; a missing file is fine', async () => {
@@ -232,11 +254,30 @@ describe('JsonFileStorage edge cases', () => {
 
   it.each([
     ['unreadable JSON', '{ nope'],
-    ['an invalid value', { schemaVersion: 1, settings: { requestTimeoutMs: -5 } }],
     ['a non-object settings entry', { schemaVersion: 1, settings: 5 }],
   ])('falls back to the default settings for %s', async (_label, content) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await write('settings.json', content);
     expect(await storage.getSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it.each([
+    ['an invalid value', { requestTimeoutMs: -5 }],
+    ['window bounds that are not numbers', { windowBounds: 'big' }],
+    [
+      'window bounds off any sane scale',
+      { windowBounds: { x: 0.5, y: 0, width: 1e9, height: -1, maximized: 'yes' } },
+    ],
+    ['an expanded id outside the id alphabet', { expandedIds: ['../x'] }],
+    [
+      'more expanded ids than the cap',
+      { expandedIds: Array.from({ length: 5001 }, (_, i) => `i${String(i)}`) },
+    ],
+  ])('resets only the bad field for %s, keeping the others', async (_label, bad) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const good = { themeId: 'other', sidebarWidth: 321, pickedFiles: ['/a.bin'] };
+    await write('settings.json', { schemaVersion: 1, settings: { ...good, ...bad } });
+    expect(await storage.getSettings()).toEqual({ ...DEFAULT_SETTINGS, ...good });
   });
 
   it('fills settings fields missing from an older file with defaults', async () => {

@@ -8,6 +8,7 @@ import type {
   CookieInfo,
   Environment,
   HistoryEntry,
+  HistorySummary,
   OAuthTokens,
   Id,
   ImportKind,
@@ -73,8 +74,10 @@ export interface IpcContract {
   /** Cancels the token flow of this request only. */
   'oauth:cancel': { args: [requestId: Id]; result: undefined };
 
-  /** Newest first. */
-  'history:list': { args: [requestId: Id]; result: HistoryEntry[] };
+  /** Newest first, without headers and bodies (fetch one with `history:get`). */
+  'history:list': { args: [requestId: Id]; result: HistorySummary[] };
+  /** One full entry, or null when it is gone. */
+  'history:get': { args: [requestId: Id, entryId: Id]; result: HistoryEntry | null };
   /** Deletes the history of these requests, or all history when null. */
   'history:delete': { args: [requestIds: Id[] | null]; result: undefined };
 
@@ -126,6 +129,7 @@ const channelRecord = {
   'oauth:getToken': true,
   'oauth:cancel': true,
   'history:list': true,
+  'history:get': true,
   'history:delete': true,
   'cookies:list': true,
   'cookies:delete': true,

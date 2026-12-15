@@ -141,6 +141,15 @@ export interface OpenTab {
   projectId: Id;
 }
 
+/** The main window's normal (not maximized) bounds, in screen pixels. */
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+}
+
 export interface Settings {
   activeEnvironmentId: Id | null;
   themeId: string;
@@ -159,6 +168,10 @@ export interface Settings {
    * multipart and binary bodies, so the renderer cannot make main read arbitrary files.
    */
   pickedFiles: string[];
+  /** Saved by main when the window closes and restored on the next launch (owned by main). */
+  windowBounds: WindowBounds | null;
+  /** Expanded explorer projects and folders; null until the first change (first project open). */
+  expandedIds: Id[] | null;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -174,6 +187,8 @@ export const DEFAULT_SETTINGS: Settings = {
   saveHistory: true,
   cookiesEnabled: true,
   pickedFiles: [],
+  windowBounds: null,
+  expandedIds: null,
 };
 
 /** Result of sending a request. Kept in memory only (never persisted). */
@@ -216,6 +231,12 @@ export interface HistoryEntry {
   truncated: boolean;
   error?: string;
 }
+
+/** What the history menu lists: an entry without its headers and body (fetched on demand). */
+export type HistorySummary = Pick<
+  HistoryEntry,
+  'id' | 'timestamp' | 'method' | 'url' | 'status' | 'statusText' | 'sizeBytes' | 'timeMs' | 'error'
+>;
 
 /** A cookie in the jar as shown in the cookies manager (values never leave main). */
 export interface CookieInfo {

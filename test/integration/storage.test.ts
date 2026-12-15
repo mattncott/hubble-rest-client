@@ -35,7 +35,9 @@ describe('JsonFileStorage on a real filesystem', () => {
       variables: [variable('key', 'secret-value', { secret: true })],
       items: [makeRequest({ auth: { type: 'bearer', token: 'tok' } })],
     });
-    const env = makeEnvironment({ variables: [variable('pw', 'hunter2', { secret: true })] });
+    const env = makeEnvironment({
+      variables: [variable('pw', 'FAKE-TEST-PASSWORD', { secret: true })],
+    });
     const first = open();
     await first.saveProject(project);
     await first.saveEnvironment(env);

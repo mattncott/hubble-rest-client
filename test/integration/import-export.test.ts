@@ -290,7 +290,7 @@ describe('Postman: phase 2 auth and body types', () => {
     expect(requestNamed(project.items, 'Basic override').auth).toEqual({
       type: 'basic',
       username: 'admin',
-      password: 'hunter2',
+      password: 'FAKE-TEST-PASSWORD',
     });
     expect(requestNamed(project.items, 'No auth').auth).toEqual({ type: 'none' });
     expect(requestNamed(project.items, 'User login (PKCE)').auth).toEqual({
@@ -391,7 +391,7 @@ describe('Postman: phase 2 auth and body types', () => {
       const postman = collection?.content ?? '';
       expect(postman).not.toContain('AT-SECRET'); // Postman exports never carry tokens.
       expect(postman.includes('pkce-secret')).toBe(includeSecrets);
-      expect(postman.includes('hunter2')).toBe(includeSecrets);
+      expect(postman.includes('FAKE-TEST-PASSWORD')).toBe(includeSecrets);
       expect(postman).toContain('{{clientSecret}}');
       expect(hubble.content.includes('RT-SECRET')).toBe(includeSecrets);
     }

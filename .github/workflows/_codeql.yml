@@ -18,4 +18,11 @@ jobs:
         with:
           languages: javascript-typescript
           queries: security-and-quality
+          # Test code never ships: its local fixture server redirects and echoes on purpose.
+          config: |
+            paths-ignore:
+              - test
+              - e2e
+              - '**/*.test.ts'
+              - '**/*.test.tsx'
       - uses: github/codeql-action/analyze@v3

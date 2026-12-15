@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import type { Variable } from '../../shared/models';
+import { useRowReorder } from './row-reorder';
 
 const BLANK: Variable = { key: '', value: '', secret: false, enabled: true };
 
-/** Variables editor: enable / key / value (masked when secret) / secret toggle / delete. */
+/** Variables editor: drag / enable / key / value (masked when secret) / secret toggle / delete. */
 export function VariablesTable({
   rows,
   onChange,
@@ -15,6 +16,10 @@ export function VariablesTable({
 }) {
   const [revealed, setRevealed] = useState<Set<number>>(new Set());
   const display = [...rows, BLANK];
+  // Revealed state is per row index, so a reorder hides every value again.
+  const { handleProps, rowProps } = useRowReorder(rows, onChange, () => {
+    setRevealed(new Set());
+  });
 
   const edit = (index: number, patch: Partial<Variable>): void => {
     const next = { ...(rows[index] ?? BLANK), ...patch };
@@ -25,6 +30,7 @@ export function VariablesTable({
     <table className="kv-table" data-testid={`${testId}-table`}>
       <thead>
         <tr>
+          <th className="kv-drag" aria-label="Reorder" />
           <th className="kv-check" aria-label="Enabled" />
           <th>Variable</th>
           <th>Value</th>
@@ -38,7 +44,19 @@ export function VariablesTable({
           const id = `${testId}-row-${i}`;
           const masked = row.secret && !revealed.has(i);
           return (
-            <tr key={i} className={row.enabled ? undefined : 'disabled'}>
+            <tr key={i} className={row.enabled ? undefined : 'disabled'} {...rowProps(i)}>
+              <td className="kv-drag">
+                {!blank && (
+                  <span
+                    className="drag-handle"
+                    title="Drag to reorder (or Alt+↑/↓)"
+                    data-testid={`${id}-drag`}
+                    {...handleProps(i)}
+                  >
+                    ⋮⋮
+                  </span>
+                )}
+              </td>
               <td className="kv-check">
                 {!blank && (
                   <input

@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeFolder, makeProject, makeRequest } from '../../../../test/support/builders';
-import { installFakeApi, resetStores } from '../../../../test/support/renderer';
+import { installFakeApi, resetStores, type FakeApi } from '../../../../test/support/renderer';
 import { findItem, findParentId } from '../../../shared/tree';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
@@ -16,8 +16,9 @@ const key = (el: HTMLElement, k: string, init: object = {}) => {
   fireEvent.keyDown(el, { key: k, ...init });
 };
 
+let api: FakeApi;
 beforeEach(() => {
-  installFakeApi();
+  api = installFakeApi();
   resetStores({
     projects: [
       makeProject({
@@ -156,7 +157,12 @@ describe('Tree context menu', () => {
 
   it('offers create actions on folders and projects, and project-only entries', () => {
     render(<Tree />);
-    expect(menuFor(row('request', 'r2'))).toEqual(['ctx-rename', 'ctx-duplicate', 'ctx-delete']);
+    expect(menuFor(row('request', 'r2'))).toEqual([
+      'ctx-rename',
+      'ctx-duplicate',
+      'ctx-copy-curl',
+      'ctx-delete',
+    ]);
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     expect(menuFor(row('folder', 'f1'))).toEqual([
       'ctx-new-request',
@@ -193,6 +199,13 @@ describe('Tree context menu', () => {
     await screen.findByTestId('rename-input');
     act(() => {
       ui().setRenaming(null);
+    });
+
+    menuFor(row('request', 'r2'));
+    expect(screen.getByTestId('ctx-copy-curl').textContent).toBe('Copy as cURL (bash)');
+    fireEvent.click(screen.getByTestId('ctx-copy-curl'));
+    await vi.waitFor(() => {
+      expect(api.http.curl).toHaveBeenCalled();
     });
 
     menuFor(row('request', 'r2'));

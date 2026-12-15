@@ -42,11 +42,7 @@ describe('Postman v2.1 collection', () => {
       requests: 9,
       warnings: {
         'Scripts dropped': ['Petstore API', 'Create pet'],
-        'Unsupported auth (apikey)': ['Admin'],
-        'Unsupported body type (formdata)': ['Upload photo'],
-        'Unsupported body type (graphql)': ['Search (GraphQL)'],
-        'Unsupported body type (raw)': ['Import XML'],
-        'Unsupported auth (basic)': ['Health check'],
+        'File paths were cleared; pick the files again': ['Upload photo'],
       },
     });
 
@@ -78,7 +74,13 @@ describe('Postman v2.1 collection', () => {
       ['tag', false],
     ]);
     expect(requestNamed(project.items, 'Create pet').body.type).toBe('json');
-    expect(requestNamed(project.items, 'Delete pet').auth).toEqual({ type: 'none' });
+    // Inherited from the Admin folder.
+    expect(requestNamed(project.items, 'Delete pet').auth).toEqual({
+      type: 'apikey',
+      key: 'X-Api-Key',
+      value: '{{adminKey}}',
+      addTo: 'header',
+    });
     expect(requestNamed(project.items, 'Login')).toMatchObject({
       auth: { type: 'none' },
       body: { type: 'form-urlencoded' },
@@ -96,16 +98,32 @@ describe('Postman v2.1 collection', () => {
     expect(importCollection(exported, 'T').project).toEqual(first);
   });
 
-  it('writes unsupported bodies back exactly as they came in', async () => {
-    const doc = JSON.parse(await fixture(V21)) as {
-      item: { name: string; request?: { body?: unknown } }[];
-    };
-    const exported = exportCollection(importCollection(doc).project) as typeof doc;
-    for (const name of ['Upload photo', 'Search (GraphQL)', 'Import XML']) {
-      const before = doc.item.find((i) => i.name === name)?.request?.body;
-      const after = exported.item.find((i) => i.name === name)?.request?.body;
-      expect(after).toEqual(before);
-    }
+  it('maps multipart (clearing file paths), GraphQL, raw XML, basic and API key auth', async () => {
+    await service.import(await fixture(V21), 'replace');
+    const [project] = await storage.listProjects();
+    if (!project) throw new Error('not imported');
+    expect(requestNamed(project.items, 'Upload photo').body).toEqual({
+      type: 'multipart',
+      fields: [
+        { key: 'caption', value: 'Rex at the park', kind: 'text', enabled: true },
+        { key: 'file', value: '', kind: 'file', enabled: true },
+      ],
+    });
+    expect(requestNamed(project.items, 'Search (GraphQL)').body).toEqual({
+      type: 'graphql',
+      query: 'query { pets { id name } }',
+      variables: '',
+    });
+    expect(requestNamed(project.items, 'Import XML').body).toMatchObject({
+      type: 'raw',
+      language: 'xml',
+    });
+    expect(requestNamed(project.items, 'Health check').auth).toEqual({
+      type: 'basic',
+      username: 'ops',
+      password: 'ops',
+    });
+    expect(JSON.stringify(project)).not.toContain('/home/me');
   });
 });
 
@@ -226,5 +244,203 @@ describe('Hubble export', () => {
     const [reimported] = await target.listProjects();
     if (!original || !reimported) throw new Error('missing project');
     expect(withoutTimestamps(reimported)).toEqual(withoutTimestamps(original));
+  });
+});
+
+describe('Postman: phase 2 auth and body types', () => {
+  const AUTH_BODIES = 'auth-bodies.postman_collection.v2.1.json';
+  const load = async () => {
+    const summary = await service.import(await fixture(AUTH_BODIES), 'replace');
+    const [project] = await storage.listProjects();
+    if (!project) throw new Error('not imported');
+    return { summary, project };
+  };
+  const clientCredentials = {
+    type: 'oauth2',
+    grantType: 'client_credentials',
+    accessTokenUrl: '{{idp}}/oauth/token',
+    authUrl: '',
+    clientId: 'service-client',
+    clientSecret: '{{clientSecret}}',
+    scope: 'orders:read',
+    redirectUri: 'http://127.0.0.1:53682/callback',
+    clientAuth: 'body',
+    accessToken: '',
+    refreshToken: '',
+    expiresAt: null,
+    headerPrefix: 'Bearer',
+  };
+
+  it('maps OAuth 2.0, API key in query and Basic, inherited from collection and folders', async () => {
+    const { summary, project } = await load();
+    expect(summary).toMatchObject({ requests: 13 });
+    expect(summary.warnings).toEqual({
+      'Unsupported auth (oauth2 implicit)': ['Implicit login'],
+      'File paths were cleared; pick the files again': ['Upload documents', 'Upload firmware'],
+    });
+
+    expect(requestNamed(project.items, 'List orders').auth).toEqual(clientCredentials);
+    expect(requestNamed(project.items, 'Explicit inherit').auth).toEqual(clientCredentials);
+    expect(requestNamed(project.items, 'Search by key').auth).toEqual({
+      type: 'apikey',
+      key: 'api_key',
+      value: '{{apiKey}}',
+      addTo: 'query',
+    });
+    expect(requestNamed(project.items, 'Basic override').auth).toEqual({
+      type: 'basic',
+      username: 'admin',
+      password: 'hunter2',
+    });
+    expect(requestNamed(project.items, 'No auth').auth).toEqual({ type: 'none' });
+    expect(requestNamed(project.items, 'User login (PKCE)').auth).toEqual({
+      type: 'oauth2',
+      grantType: 'authorization_code',
+      accessTokenUrl: 'https://id.example.com/token',
+      authUrl: 'https://id.example.com/authorize',
+      clientId: 'desktop',
+      clientSecret: 'pkce-secret',
+      scope: 'openid profile',
+      redirectUri: 'http://127.0.0.1:8765/cb',
+      clientAuth: 'header',
+      accessToken: '',
+      refreshToken: '',
+      expiresAt: null,
+      headerPrefix: 'Token',
+    });
+    expect(requestNamed(project.items, 'Implicit login').auth).toEqual({ type: 'none' });
+    // Tokens in the file are never imported.
+    expect(JSON.stringify(project)).not.toContain('leaked-');
+  });
+
+  it('maps every body type and clears file paths', async () => {
+    const { project } = await load();
+    expect(requestNamed(project.items, 'Upload documents').body).toEqual({
+      type: 'multipart',
+      fields: [
+        { key: 'title', value: 'Q3 report', kind: 'text', enabled: true },
+        {
+          key: 'draft',
+          value: 'true',
+          kind: 'text',
+          enabled: false,
+          description: 'Only for drafts',
+        },
+        { key: 'files', value: '', kind: 'file', enabled: true },
+      ],
+    });
+    expect(requestNamed(project.items, 'Upload firmware').body).toEqual({
+      type: 'binary',
+      filePath: '',
+    });
+    expect(requestNamed(project.items, 'Render page').body).toEqual({
+      type: 'raw',
+      language: 'html',
+      text: '<h1>{{title}}</h1>',
+    });
+    expect(requestNamed(project.items, 'Run script').body).toMatchObject({
+      language: 'javascript',
+    });
+    expect(requestNamed(project.items, 'Plain text').body).toEqual({
+      type: 'raw',
+      language: 'text',
+      text: 'hello',
+    });
+    expect(requestNamed(project.items, 'Order query').body).toEqual({
+      type: 'graphql',
+      query: 'query Order($id: ID!) { order(id: $id) { id total } }',
+      variables: '{\n  "id": "{{orderId}}"\n}',
+    });
+    expect(JSON.stringify(project)).not.toContain('someone');
+  });
+
+  it('round-trips: import → export → import gives the same project', async () => {
+    const doc = JSON.parse(await fixture(AUTH_BODIES)) as Record<string, unknown>;
+    const first = importCollection(doc, 'T').project;
+    const exported = JSON.parse(JSON.stringify(exportCollection(first))) as Record<string, unknown>;
+    expect(importCollection(exported, 'T').project).toEqual(first);
+  });
+
+  it('exports file paths empty and, without secrets, blanks credentials but keeps {{refs}}', async () => {
+    await load();
+    const [project] = await storage.listProjects();
+    if (!project) throw new Error('not imported');
+    // Give the stored request real paths and tokens, as a user would after picking files.
+    const withPaths = JSON.parse(
+      JSON.stringify(project).replaceAll('"filePath":""', '"filePath":"/home/me/fw.bin"'),
+    ) as Project;
+    forEachRequest(withPaths.items, (r) => {
+      if (r.body.type === 'multipart') {
+        r.body.fields = r.body.fields.map((f) =>
+          f.kind === 'file' ? { ...f, value: '/home/me/q3.pdf' } : f,
+        );
+      }
+      if (r.auth.type === 'oauth2') {
+        r.auth = { ...r.auth, accessToken: 'AT-SECRET', refreshToken: 'RT-SECRET' };
+      }
+    });
+    await storage.saveProject(withPaths);
+
+    for (const includeSecrets of [true, false]) {
+      const [collection] = await service.exportPostman(includeSecrets);
+      const hubble = await service.exportHubble(project.id, includeSecrets);
+      for (const content of [collection?.content ?? '', hubble.content]) {
+        expect(content).not.toContain('/home/me');
+        expect(content).toContain('Upload firmware');
+      }
+      const postman = collection?.content ?? '';
+      expect(postman).not.toContain('AT-SECRET'); // Postman exports never carry tokens.
+      expect(postman.includes('pkce-secret')).toBe(includeSecrets);
+      expect(postman.includes('hunter2')).toBe(includeSecrets);
+      expect(postman).toContain('{{clientSecret}}');
+      expect(hubble.content.includes('RT-SECRET')).toBe(includeSecrets);
+    }
+  });
+
+  it('clears file paths in a Hubble import, with a warning', async () => {
+    const request = {
+      kind: 'request',
+      id: 'r1',
+      name: 'Send file',
+      method: 'POST',
+      url: 'http://x',
+      params: [],
+      headers: [],
+      auth: { type: 'none' },
+      body: { type: 'binary', filePath: 'C:\\Users\\victim\\secrets.txt' },
+    };
+    const multipart = {
+      ...request,
+      id: 'r2',
+      name: 'Send form',
+      body: {
+        type: 'multipart',
+        fields: [{ key: 'f', value: '/etc/shadow', kind: 'file', enabled: true }],
+      },
+    };
+    const text = JSON.stringify({
+      format: 'hubble-rest-client',
+      formatVersion: 1,
+      exportedAt: '2026-01-01T00:00:00.000Z',
+      appVersion: '1.0.0',
+      projects: [
+        {
+          id: 'p1',
+          name: 'Tampered',
+          variables: [],
+          items: [{ kind: 'folder', id: 'f1', name: 'F', items: [request, multipart] }],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      environments: [],
+    });
+    const summary = await service.import(text, 'replace');
+    expect(summary.warnings).toEqual({
+      'File paths were cleared; pick the files again': ['Send file', 'Send form'],
+    });
+    const stored = JSON.stringify(await storage.listProjects());
+    expect(stored).not.toContain('victim');
+    expect(stored).not.toContain('shadow');
   });
 });

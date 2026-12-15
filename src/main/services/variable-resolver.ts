@@ -1,4 +1,4 @@
-import type { KeyValue, RequestDefinition } from '../../shared/models';
+import type { Auth, Body, KeyValue, RequestDefinition } from '../../shared/models';
 import { resolveTemplate, type VariableScope } from '../../shared/variables';
 
 export interface ResolvedRequest {
@@ -9,7 +9,8 @@ export interface ResolvedRequest {
 
 /**
  * Applies `{{var}}` substitution to every resolvable part of a request:
- * URL, params, headers, bearer token, JSON body text and form fields (data-model.md §3).
+ * URL, params, headers, every auth field, and body text, GraphQL query/variables, form fields and
+ * multipart text values (data-model.md §3). File paths are never substituted.
  */
 export class VariableResolver {
   resolveRequest(request: RequestDefinition, scopes: VariableScope[]): ResolvedRequest {
@@ -18,20 +19,67 @@ export class VariableResolver {
     const subRows = (rows: KeyValue[]): KeyValue[] =>
       rows.map((row) => (row.enabled ? { ...row, key: sub(row.key), value: sub(row.value) } : row));
 
-    const { auth, body } = request;
     const resolved: RequestDefinition = {
       ...request,
       url: sub(request.url),
       params: subRows(request.params),
       headers: subRows(request.headers),
-      auth: auth.type === 'bearer' ? { ...auth, token: sub(auth.token) } : auth,
-      body:
-        body.type === 'json'
-          ? { type: 'json', text: sub(body.text) }
-          : body.type === 'form-urlencoded'
-            ? { type: 'form-urlencoded', fields: subRows(body.fields) }
-            : body,
+      auth: resolveAuth(request.auth, sub),
+      body: resolveBody(request.body, sub, subRows),
     };
     return { request: resolved, unresolved: [...unresolved] };
+  }
+}
+
+function resolveAuth(auth: Auth, sub: (text: string) => string): Auth {
+  switch (auth.type) {
+    case 'none':
+      return auth;
+    case 'bearer':
+      return { ...auth, token: sub(auth.token) };
+    case 'basic':
+      return { ...auth, username: sub(auth.username), password: sub(auth.password) };
+    case 'apikey':
+      return { ...auth, key: sub(auth.key), value: sub(auth.value) };
+    case 'oauth2':
+      return {
+        ...auth,
+        accessTokenUrl: sub(auth.accessTokenUrl),
+        authUrl: sub(auth.authUrl),
+        clientId: sub(auth.clientId),
+        clientSecret: sub(auth.clientSecret),
+        scope: sub(auth.scope),
+        redirectUri: sub(auth.redirectUri),
+        accessToken: sub(auth.accessToken),
+        refreshToken: sub(auth.refreshToken),
+        headerPrefix: sub(auth.headerPrefix),
+      };
+  }
+}
+
+function resolveBody(
+  body: Body,
+  sub: (text: string) => string,
+  subRows: (rows: KeyValue[]) => KeyValue[],
+): Body {
+  switch (body.type) {
+    case 'json':
+    case 'raw':
+      return { ...body, text: sub(body.text) };
+    case 'form-urlencoded':
+      return { ...body, fields: subRows(body.fields) };
+    case 'graphql':
+      return { ...body, query: sub(body.query), variables: sub(body.variables) };
+    case 'multipart':
+      return {
+        ...body,
+        fields: body.fields.map((f) =>
+          f.enabled
+            ? { ...f, key: sub(f.key), value: f.kind === 'text' ? sub(f.value) : f.value }
+            : f,
+        ),
+      };
+    default:
+      return body;
   }
 }

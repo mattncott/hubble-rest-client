@@ -3,7 +3,8 @@ import { HttpEngine } from '../../src/main/services/http-engine';
 import { VariableResolver } from '../../src/main/services/variable-resolver';
 import { STANDARD_METHODS, type RequestDefinition } from '../../src/shared/models';
 import { makeEnvironment, makeRequest, variable } from '../support/builders';
-import { RecordingTelemetry } from '../support/fakes';
+import { emptyJar, RecordingTelemetry, unusedOAuth } from '../support/fakes';
+import { nodeHttpFetch } from '../../src/main/services/http-transport';
 import { InMemoryStorage } from '../support/in-memory-storage';
 import { startTestServer, type EchoBody, type TestServer } from '../support/test-server';
 
@@ -23,7 +24,14 @@ beforeEach(async () => {
   const env = makeEnvironment({ variables: [variable('base', server.url)] });
   await storage.environments.saveEnvironment(env);
   await storage.settings.updateSettings({ activeEnvironmentId: env.id });
-  engine = new HttpEngine(new VariableResolver(), storage, new RecordingTelemetry());
+  engine = new HttpEngine(
+    new VariableResolver(),
+    storage,
+    new RecordingTelemetry(),
+    nodeHttpFetch,
+    emptyJar,
+    unusedOAuth,
+  );
 });
 
 const send = (patch: Partial<RequestDefinition>, sendId = `send-${++sendCount}`) =>
@@ -41,6 +49,39 @@ describe('HttpEngine against a real HTTP server', () => {
     const result = await send({ method: 'HEAD', url: '{{base}}/echo' });
     expect(result).toMatchObject({ status: 200, bodyText: '', sizeBytes: 0 });
     expect(result.headers).toContainEqual(['content-type', 'application/json']);
+  });
+
+  it('sends header rows in table order and with their case, auth after them', async () => {
+    const result = await send({
+      url: '{{base}}/echo',
+      headers: [
+        { key: 'X-Zeta', value: '1', enabled: true },
+        { key: 'accept', value: 'text/plain', enabled: true },
+        { key: 'X-alpha', value: '2', enabled: true },
+        { key: 'X-Zeta', value: '3', enabled: true },
+      ],
+      auth: { type: 'bearer', token: 't' },
+    });
+    const raw = echoOf(result.bodyText).rawHeaders;
+    const names = raw.filter((_, i) => i % 2 === 0);
+    expect(names.slice(0, 6)).toEqual([
+      'Host',
+      'X-Zeta',
+      'accept',
+      'X-alpha',
+      'X-Zeta',
+      'Authorization',
+    ]);
+    expect(raw.slice(2, 10)).toEqual([
+      'X-Zeta',
+      '1',
+      'accept',
+      'text/plain',
+      'X-alpha',
+      '2',
+      'X-Zeta',
+      '3',
+    ]);
   });
 
   it('sends a custom verb', async () => {

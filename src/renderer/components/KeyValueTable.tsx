@@ -1,28 +1,48 @@
+import type { ReactNode } from 'react';
 import type { KeyValue } from '../../shared/models';
+import { useRowReorder } from './row-reorder';
 
-interface KeyValueTableProps {
-  rows: KeyValue[];
-  onChange: (rows: KeyValue[]) => void;
+/** What every row needs; multipart fields add a `kind`. */
+interface KeyRow {
+  key: string;
+  value: string;
+  enabled: boolean;
+  description?: string;
+}
+
+interface KeyValueTableProps<T extends KeyRow> {
+  rows: T[];
+  onChange: (rows: T[]) => void;
   /** Prefix for data-testid attributes, e.g. `params` → `params-row-0-key`. */
   testId: string;
   keyPlaceholder?: string;
   valuePlaceholder?: string;
+  /** The trailing blank row; needed when rows have more fields than KeyValue. */
+  blank?: T;
+  /** Replaces the value input (multipart: text or file). */
+  renderValue?: (row: T, edit: (patch: Partial<T>) => void, id: string) => ReactNode;
 }
 
 const BLANK: KeyValue = { key: '', value: '', enabled: true };
 
-/** Enable / key / value / description / delete rows. Typing in the trailing blank row adds one. */
-export function KeyValueTable({
+/**
+ * Drag / enable / key / value / description / delete rows. Typing in the trailing blank row adds
+ * one; rows reorder by dragging the handle or with Alt+ArrowUp/Down.
+ */
+export function KeyValueTable<T extends KeyRow = KeyValue>({
   rows,
   onChange,
   testId,
   keyPlaceholder = 'Key',
   valuePlaceholder = 'Value',
-}: KeyValueTableProps) {
-  const display = [...rows, BLANK];
+  blank = BLANK as T,
+  renderValue,
+}: KeyValueTableProps<T>) {
+  const display = [...rows, blank];
+  const { handleProps, rowProps } = useRowReorder(rows, onChange);
 
-  const edit = (index: number, patch: Partial<KeyValue>): void => {
-    const current = rows[index] ?? BLANK;
+  const edit = (index: number, patch: Partial<T>): void => {
+    const current = rows[index] ?? blank;
     const next = { ...current, ...patch };
     if (patch.description === '') delete next.description;
     onChange(index < rows.length ? rows.with(index, next) : [...rows, next]);
@@ -32,6 +52,7 @@ export function KeyValueTable({
     <table className="kv-table" data-testid={`${testId}-table`}>
       <thead>
         <tr>
+          <th className="kv-drag" aria-label="Reorder" />
           <th className="kv-check" aria-label="Enabled" />
           <th>{keyPlaceholder}</th>
           <th>{valuePlaceholder}</th>
@@ -41,19 +62,31 @@ export function KeyValueTable({
       </thead>
       <tbody>
         {display.map((row, i) => {
-          const blank = i === rows.length;
+          const isBlank = i === rows.length;
           const id = `${testId}-row-${i}`;
           return (
-            <tr key={i} className={row.enabled ? undefined : 'disabled'}>
+            <tr key={i} className={row.enabled ? undefined : 'disabled'} {...rowProps(i)}>
+              <td className="kv-drag">
+                {!isBlank && (
+                  <span
+                    className="drag-handle"
+                    title="Drag to reorder (or Alt+↑/↓)"
+                    data-testid={`${id}-drag`}
+                    {...handleProps(i)}
+                  >
+                    ⋮⋮
+                  </span>
+                )}
+              </td>
               <td className="kv-check">
-                {!blank && (
+                {!isBlank && (
                   <input
                     type="checkbox"
                     checked={row.enabled}
                     aria-label="Enabled"
                     data-testid={`${id}-enabled`}
                     onChange={(e) => {
-                      edit(i, { enabled: e.target.checked });
+                      edit(i, { enabled: e.target.checked } as Partial<T>);
                     }}
                   />
                 )}
@@ -62,25 +95,35 @@ export function KeyValueTable({
                 <input
                   className="kv-input mono"
                   value={row.key}
-                  placeholder={blank ? `New ${keyPlaceholder.toLowerCase()}` : keyPlaceholder}
+                  placeholder={isBlank ? `New ${keyPlaceholder.toLowerCase()}` : keyPlaceholder}
                   aria-label={keyPlaceholder}
                   data-testid={`${id}-key`}
                   onChange={(e) => {
-                    edit(i, { key: e.target.value });
+                    edit(i, { key: e.target.value } as Partial<T>);
                   }}
                 />
               </td>
               <td>
-                <input
-                  className="kv-input mono"
-                  value={row.value}
-                  placeholder={valuePlaceholder}
-                  aria-label={valuePlaceholder}
-                  data-testid={`${id}-value`}
-                  onChange={(e) => {
-                    edit(i, { value: e.target.value });
-                  }}
-                />
+                {renderValue ? (
+                  renderValue(
+                    row,
+                    (patch) => {
+                      edit(i, patch);
+                    },
+                    id,
+                  )
+                ) : (
+                  <input
+                    className="kv-input mono"
+                    value={row.value}
+                    placeholder={valuePlaceholder}
+                    aria-label={valuePlaceholder}
+                    data-testid={`${id}-value`}
+                    onChange={(e) => {
+                      edit(i, { value: e.target.value } as Partial<T>);
+                    }}
+                  />
+                )}
               </td>
               <td>
                 <input
@@ -90,12 +133,12 @@ export function KeyValueTable({
                   aria-label="Description"
                   data-testid={`${id}-description`}
                   onChange={(e) => {
-                    edit(i, { description: e.target.value });
+                    edit(i, { description: e.target.value } as Partial<T>);
                   }}
                 />
               </td>
               <td className="kv-delete">
-                {!blank && (
+                {!isBlank && (
                   <button
                     className="icon-button"
                     aria-label="Delete row"

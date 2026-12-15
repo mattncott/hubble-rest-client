@@ -16,7 +16,7 @@ export function Modal({ title, onClose, children, footer, wide = false, testId }
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const first = ref.current?.querySelector<HTMLElement>(
-      'input, select, textarea, button:not(.modal-close)',
+      'input:not(:disabled), select:not(:disabled), textarea:not(:disabled), button:not(.modal-close):not(:disabled)',
     );
     (first ?? ref.current)?.focus();
     return () => previous?.focus();

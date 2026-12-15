@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import type { Id } from '../../../shared/models';
-import { useTabs } from '../../stores/tabs-store';
+import { copyAsCurl, useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
 import { useWorkspace } from '../../stores/workspace-store';
 import { Menu, type MenuItem } from '../Menu';
@@ -150,6 +150,13 @@ export function Tree() {
         onSelect: () => void useWorkspace.getState().duplicate(row.projectId, itemId),
       },
     );
+    if (row.kind === 'request') {
+      items.push({
+        label: 'Copy as cURL (bash)',
+        testId: 'ctx-copy-curl',
+        onSelect: () => void copyAsCurl(row.projectId, row.id),
+      });
+    }
     if (row.kind === 'project') {
       items.push(
         {

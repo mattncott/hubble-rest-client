@@ -4,10 +4,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startTestServer, type EchoBody, type TestServer } from '../../../test/support/test-server';
 import { MAX_RESPONSE_BYTES } from '../../shared/constants';
 import { makeRequest } from '../../../test/support/builders';
-import { RecordingTelemetry } from '../../../test/support/fakes';
+import { emptyJar, RecordingTelemetry, unusedOAuth } from '../../../test/support/fakes';
 import { InMemoryStorage } from '../../../test/support/in-memory-storage';
 import { HttpEngine } from './http-engine';
-import { nodeHttpFetch, type Transport, type TransportResponse } from './http-transport';
+import {
+  nodeHttpFetch,
+  type CookieHooks,
+  type Transport,
+  type TransportResponse,
+} from './http-transport';
 import { VariableResolver } from './variable-resolver';
 
 // The real `request`, wrapped so a test can make one call fail with a given network error code.
@@ -339,6 +344,8 @@ describe('nodeHttpFetch: connection cleanup', () => {
       new InMemoryStorage(),
       new RecordingTelemetry(),
       spyingTransport,
+      emptyJar,
+      unusedOAuth,
     );
     const result = await engine.send({
       sendId: 'cap',
@@ -360,5 +367,85 @@ describe('nodeHttpFetch: response headers', () => {
       ['set-cookie', 'b=2; Path=/'],
     ]);
     expect(res.headers.get('x-multi')).toBe('x, y');
+  });
+});
+
+describe('nodeHttpFetch: cookies and byte bodies', () => {
+  /** A jar that answers `jar=<host>` for the test server only and records every call. */
+  const fakeJar = () => {
+    const gets: string[] = [];
+    const stores: [string, string[]][] = [];
+    const hooks: CookieHooks = {
+      get: (url) => {
+        gets.push(url.href);
+        return Promise.resolve(url.origin === server.url ? 'jar=1' : '');
+      },
+      store: (url, setCookie) => {
+        stores.push([url.href, setCookie]);
+        return Promise.resolve();
+      },
+    };
+    return { gets, stores, hooks };
+  };
+
+  it('reads and stores the jar on every redirect hop, keeping a user Cookie', async () => {
+    const jar = fakeJar();
+    const res = await nodeHttpFetch(redirect(302, '/echo'), {
+      headers: { cookie: 'u=1' },
+      cookies: jar.hooks,
+    });
+    expect((await echoOf(res)).headers.cookie).toBe('u=1; jar=1');
+    expect(jar.gets).toHaveLength(2);
+    expect(jar.stores).toHaveLength(2);
+  });
+
+  it('drops the user Cookie across origins and sends no empty Cookie header', async () => {
+    const jar = fakeJar();
+    const res = await nodeHttpFetch(redirect(302, `${other.url}/echo`), {
+      headers: { cookie: 'u=1' },
+      cookies: jar.hooks,
+    });
+    expect((await echoOf(res)).headers.cookie).toBeUndefined();
+  });
+
+  it('joins several user Cookie rows and the jar into one header', async () => {
+    const jar = fakeJar();
+    const res = await nodeHttpFetch(at('/echo'), {
+      headers: [
+        ['Cookie', 'a=1'],
+        ['X-Other', 'x'],
+        ['cookie', 'b=2'],
+      ],
+      cookies: jar.hooks,
+    });
+    const echo = await echoOf(res);
+    expect(echo.headers.cookie).toBe('a=1; b=2; jar=1');
+    expect(echo.rawHeaders.filter((h) => h.toLowerCase() === 'cookie')).toHaveLength(1);
+  });
+
+  it('sends without jar cookies when the jar cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const res = await nodeHttpFetch(at('/echo'), {
+      headers: { cookie: 'u=1' },
+      cookies: { get: () => Promise.reject(new Error('bad jar')), store: () => Promise.resolve() },
+    });
+    expect(res.status).toBe(200);
+    expect((await echoOf(res)).headers.cookie).toBe('u=1');
+  });
+
+  it('passes every Set-Cookie header to the jar', async () => {
+    const jar = fakeJar();
+    await nodeHttpFetch(at('/multi-headers'), { cookies: jar.hooks });
+    expect(jar.stores[0]?.[1]).toEqual(['a=1; Path=/', 'b=2; Path=/']);
+  });
+
+  it('sends a byte body with its length', async () => {
+    const res = await nodeHttpFetch(at('/echo'), {
+      method: 'POST',
+      body: new Uint8Array(Buffer.from('bytes!')),
+    });
+    const echo = await echoOf(res);
+    expect(echo.body).toBe('bytes!');
+    expect(echo.headers['content-length']).toBe('6');
   });
 });

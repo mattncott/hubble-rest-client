@@ -118,11 +118,12 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     commitAll(new Map([[projectId, fn]]), dirtyIds);
   };
 
-  const save = async (projectId: Id): Promise<void> => {
+  /** Writes the project now; false (with an error toast) if that failed. */
+  const save = async (projectId: Id): Promise<boolean> => {
     clearTimeout(saveTimers.get(projectId));
     saveTimers.delete(projectId);
     const project = findProject(projectId);
-    if (!project) return;
+    if (!project) return false;
     try {
       await api().workspace.save(project);
       const saved: Id[] = [];
@@ -134,8 +135,10 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
           dirty: Object.fromEntries(Object.entries(s.dirty).filter(([id]) => !savedIds.has(id))),
         }));
       }
+      return true;
     } catch (err) {
       reportError('Could not save project', err);
+      return false;
     }
   };
 
@@ -230,6 +233,21 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
     },
 
     async remove(projectId, itemId) {
+      // Deleting a request deletes its response history, once the delete itself is on disk.
+      const project = findProject(projectId);
+      const item = itemId === null ? undefined : project && findItem(project.items, itemId);
+      const requestIds: Id[] = [];
+      if (item?.kind === 'request') requestIds.push(item.id);
+      const within = itemId === null ? project?.items : item?.kind === 'folder' ? item.items : [];
+      forEachRequest(within ?? [], (r) => requestIds.push(r.id));
+      const deleteHistory = async (): Promise<void> => {
+        if (requestIds.length === 0) return;
+        try {
+          await api().history.delete(requestIds);
+        } catch (err) {
+          reportError('Could not delete response history', err);
+        }
+      };
       if (itemId === null) {
         clearTimeout(saveTimers.get(projectId));
         saveTimers.delete(projectId);
@@ -238,10 +256,13 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
           set((s) => ({ projects: s.projects.filter((p) => p.id !== projectId) }));
         } catch (err) {
           reportError('Could not delete project', err);
+          return;
         }
+        await deleteHistory();
         return;
       }
       commit(projectId, (p) => ({ ...p, items: removeItem(p.items, itemId) }));
+      if (await save(projectId)) await deleteHistory();
     },
 
     move(fromProjectId, itemId, toProjectId, toParentId) {

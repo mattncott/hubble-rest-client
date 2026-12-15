@@ -1,7 +1,7 @@
 /**
  * A local `node:http` server for HTTP engine integration tests and E2E (127.0.0.1, random port).
  *
- *   ANY  /echo[?…]       200 JSON { method, url, headers, body }, plus an `x-method` header
+ *   ANY  /echo[?…]       200 JSON { method, url, headers, rawHeaders, body }, plus an `x-method` header
  *   GET  /status/<code>  that status, text body "status <code>"
  *   GET  /delay/<ms>     200 "done" after <ms> (for timeout and cancel)
  *   GET  /gzip           gzip-encoded JSON { compressed: true }
@@ -20,10 +20,23 @@
  *   GET  /gzip-stream?id=<id>   gzip-encoded zeros, forever (as fast as the client reads)
  *   GET  /corrupt-gzip?id=<id>  `content-encoding: gzip` with a non-gzip body that never ends
  *   GET  /multi-headers  two Set-Cookie headers and X-Multi sent twice (x, then y)
+ *   ANY  /set-cookie?c=<Set-Cookie>[&c=…][&to=<url>]  sends each c as a Set-Cookie header;
+ *                        302 to 	o when given, else 200 ok
+ *   GET  /oauth/authorize  a fake login page: 302 to 
+edirect_uri with a new code and the
+ *                        state, remembering the PKCE challenge (S256 only) for that code
+ *   POST /oauth/token    a fake token endpoint for client cid / secret csecret (Basic or body):
+ *                        client_credentials, authorization_code (checks the verifier and the
+ *                        redirect_uri) and refresh_token (
+t-<n> issued here; anything else 400)
+ *
+ * The echo body also carries odyBase64 (the exact bytes). Every /oauth/token request is
+ * recorded in 	okenRequests.
  *
  * Routes given `?id=<id>` record their connection: `socketClosed(id)` says whether the server
  * side of it has closed (it stays open if the client leaks the connection).
  */
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { brotliCompressSync, createGzip, deflateSync, gzipSync } from 'node:zlib';
@@ -34,13 +47,30 @@ export interface TestServer {
   close: () => Promise<void>;
   /** For routes called with `?id=<id>`: has the server side of that connection closed? */
   socketClosed: (id: string) => boolean | undefined;
+  /** Every request to /oauth/token, oldest first. */
+  tokenRequests: TokenRequest[];
+}
+
+export interface TokenRequest {
+  headers: Record<string, string | string[] | undefined>;
+  form: Record<string, string>;
+}
+
+/** Fake OAuth state shared by /oauth/authorize and /oauth/token. */
+interface OAuthState {
+  codes: Map<string, { challenge: string; redirectUri: string }>;
+  issued: number;
+  requests: TokenRequest[];
 }
 
 export interface EchoBody {
   method: string;
   url: string;
   headers: Record<string, string | string[] | undefined>;
+  /** The request headers as received: [name, value, name, value, …] in wire order and case. */
+  rawHeaders: string[];
   body: string;
+  bodyBase64: string;
 }
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -56,13 +86,14 @@ const ENCODERS: Partial<Record<string, (body: string) => Buffer>> = {
 export async function startTestServer(port = 0): Promise<TestServer> {
   const timers = new Set<NodeJS.Timeout>();
   const sockets = new Map<string, boolean>(); // id → closed
+  const oauth: OAuthState = { codes: new Map(), issued: 0, requests: [] };
   const server = createServer((req, res) => {
     const id = new URL(req.url ?? '/', 'http://test').searchParams.get('id');
     if (id !== null) {
       sockets.set(id, false);
       req.socket.once('close', () => sockets.set(id, true));
     }
-    void handle(req, res, timers);
+    void handle(req, res, timers, oauth);
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -72,6 +103,7 @@ export async function startTestServer(port = 0): Promise<TestServer> {
   return {
     url: `http://127.0.0.1:${address.port}`,
     socketClosed: (id) => sockets.get(id),
+    tokenRequests: oauth.requests,
     close: () =>
       new Promise<void>((resolve, reject) => {
         timers.forEach(clearTimeout);
@@ -88,6 +120,7 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   timers: Set<NodeJS.Timeout>,
+  oauth: OAuthState,
 ): Promise<void> {
   const url = req.url ?? '/';
   const path = url.split('?')[0] ?? '/';
@@ -102,7 +135,9 @@ async function handle(
         method: req.method ?? '',
         url,
         headers: req.headers,
+        rawHeaders: req.rawHeaders,
         body: Buffer.concat(chunks).toString('utf8'),
+        bodyBase64: Buffer.concat(chunks).toString('base64'),
       };
       res.setHeader('x-method', echo.method); // Readable on HEAD, which has no body.
       send(res, 200, 'application/json', JSON.stringify(echo));
@@ -201,8 +236,95 @@ async function handle(
       res.setHeader('x-multi', ['x', 'y']);
       send(res, 200, 'text/plain', 'ok');
       return;
+    case 'set-cookie': {
+      req.resume();
+      res.setHeader('set-cookie', query.getAll('c'));
+      const to = query.get('to');
+      if (to === null) send(res, 200, 'text/plain', 'ok');
+      else {
+        res.writeHead(302, { location: to });
+        res.end();
+      }
+      return;
+    }
+    case 'oauth':
+      await handleOAuth(arg, req, res, query, oauth);
+      return;
   }
   send(res, 404, 'text/plain', 'not found');
+}
+
+const CLIENT_ID = 'cid';
+const CLIENT_SECRET = 'csecret';
+
+async function handleOAuth(
+  route: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+  query: URLSearchParams,
+  oauth: OAuthState,
+): Promise<void> {
+  if (route === 'authorize') {
+    const redirectUri = query.get('redirect_uri') ?? '';
+    const code = `code-${randomBytes(8).toString('hex')}`;
+    if (query.get('code_challenge_method') === 'S256') {
+      oauth.codes.set(code, { challenge: query.get('code_challenge') ?? '', redirectUri });
+    }
+    const target = new URL(redirectUri);
+    target.searchParams.set('code', code);
+    target.searchParams.set('state', query.get('state') ?? '');
+    res.writeHead(302, { location: target.href });
+    res.end();
+    return;
+  }
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const form = Object.fromEntries(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
+  oauth.requests.push({ headers: req.headers, form });
+
+  const fail = (status: number, error: string): void => {
+    send(res, status, 'application/json', JSON.stringify({ error }));
+  };
+  const basic = /^Basic (.+)$/.exec(req.headers.authorization ?? '')?.[1];
+  const [id, secret] = basic
+    ? Buffer.from(basic, 'base64').toString('utf8').split(':').map(decodeURIComponent)
+    : [form.client_id, form.client_secret];
+  if (id !== CLIENT_ID || secret !== CLIENT_SECRET) {
+    fail(401, 'invalid_client');
+    return;
+  }
+  const grant = form.grant_type;
+  if (grant === 'authorization_code') {
+    const issued = oauth.codes.get(form.code ?? '');
+    oauth.codes.delete(form.code ?? '');
+    const verifier = createHash('sha256')
+      .update(form.code_verifier ?? '')
+      .digest('base64url');
+    if (issued?.challenge !== verifier || issued.redirectUri !== form.redirect_uri) {
+      fail(400, 'invalid_grant');
+      return;
+    }
+  } else if (grant === 'refresh_token') {
+    if (!/^rt-\d+$/.test(form.refresh_token ?? '')) {
+      fail(400, 'invalid_grant');
+      return;
+    }
+  } else if (grant !== 'client_credentials') {
+    fail(400, 'unsupported_grant_type');
+    return;
+  }
+  const n = ++oauth.issued;
+  send(
+    res,
+    200,
+    'application/json',
+    JSON.stringify({
+      access_token: `at-${String(n)}`,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      ...(grant === 'client_credentials' ? {} : { refresh_token: `rt-${String(n)}` }),
+    }),
+  );
 }
 
 function send(

@@ -102,7 +102,9 @@ function RequestEditor({ projectId, request }: { projectId: string; request: Req
         {tab === 'body' && (
           <BodyEditor projectId={projectId} request={request} onChange={onChange} />
         )}
-        {tab === 'auth' && <AuthEditor request={request} onChange={onChange} />}
+        {tab === 'auth' && (
+          <AuthEditor projectId={projectId} request={request} onChange={onChange} />
+        )}
         {tab === 'docs' && (
           <textarea
             className="docs-editor"

@@ -5,7 +5,10 @@
  * Every channel's arguments are validated in main by the zod schema in `schemas.ts`.
  */
 import type {
+  CookieInfo,
   Environment,
+  HistoryEntry,
+  OAuthTokens,
   Id,
   ImportKind,
   ImportSummary,
@@ -19,6 +22,11 @@ import type {
 export interface SendRequestArgs {
   /** Caller-chosen id used to cancel this send. */
   sendId: string;
+  projectId: Id;
+  request: RequestDefinition;
+}
+
+export interface RequestArgs {
   projectId: Id;
   request: RequestDefinition;
 }
@@ -54,6 +62,28 @@ export interface IpcContract {
   'http:cancel': { args: [sendId: string]; result: undefined };
   /** Shows a save dialog and writes the bytes. Returns the path, or null if cancelled. */
   'http:saveBody': { args: [args: { base64: string; fileName: string }]; result: string | null };
+  /** The resolved request (variables, auth) as a bash curl command. */
+  'http:curl': { args: [args: RequestArgs]; result: string };
+
+  /** Native open dialog; returns the chosen path (now allowed for bodies) or null. */
+  'files:pick': { args: []; result: string | null };
+
+  /** Runs the request's OAuth 2.0 flow. Starting a new one cancels the previous. */
+  'oauth:getToken': { args: [args: RequestArgs]; result: OAuthTokens };
+  /** Cancels the token flow of this request only. */
+  'oauth:cancel': { args: [requestId: Id]; result: undefined };
+
+  /** Newest first. */
+  'history:list': { args: [requestId: Id]; result: HistoryEntry[] };
+  /** Deletes the history of these requests, or all history when null. */
+  'history:delete': { args: [requestIds: Id[] | null]; result: undefined };
+
+  'cookies:list': { args: []; result: CookieInfo[] };
+  'cookies:delete': {
+    args: [cookie: { domain: string; path: string; name: string }];
+    result: undefined;
+  };
+  'cookies:clear': { args: []; result: undefined };
 
   'io:inspect': { args: [text: string]; result: ImportInspection };
   'io:import': {
@@ -91,6 +121,15 @@ const channelRecord = {
   'http:send': true,
   'http:cancel': true,
   'http:saveBody': true,
+  'http:curl': true,
+  'files:pick': true,
+  'oauth:getToken': true,
+  'oauth:cancel': true,
+  'history:list': true,
+  'history:delete': true,
+  'cookies:list': true,
+  'cookies:delete': true,
+  'cookies:clear': true,
   'io:inspect': true,
   'io:import': true,
   'io:exportHubble': true,

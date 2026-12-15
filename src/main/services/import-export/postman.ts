@@ -4,17 +4,20 @@
  */
 import { randomUUID } from 'node:crypto';
 import { ID_PATTERN } from '../../../shared/constants';
-import type {
-  Auth,
-  Body,
-  Environment,
-  KeyValue,
-  Project,
-  RequestDefinition,
-  TreeItem,
-  Variable,
+import {
+  DEFAULT_REDIRECT_URI,
+  type Auth,
+  type Body,
+  type Environment,
+  type KeyValue,
+  type MultipartField,
+  type Project,
+  type RawLanguage,
+  type RequestDefinition,
+  type TreeItem,
+  type Variable,
 } from '../../../shared/models';
-import { buildQuery, splitUrl } from '../../../shared/url';
+import { buildQuery, isLoopbackHttpUrl, splitUrl } from '../../../shared/url';
 import { addWarning, type Warnings } from './warnings';
 
 export const POSTMAN_SCHEMA_V21 =
@@ -154,45 +157,152 @@ function convertHeaders(raw: unknown): KeyValue[] {
   return asArray(raw).flatMap(convertKeyValue);
 }
 
-function convertBody(raw: unknown, headers: KeyValue[], name: string, warnings: Warnings): Body {
+const RAW_LANGUAGES: readonly string[] = ['text', 'xml', 'html', 'javascript'];
+
+/**
+ * Converts again a body an older version kept as unsupported (phase 1 had no formdata, file or
+ * graphql bodies), clearing file paths as an import does. Other bodies are returned as they are.
+ */
+export function upgradeBody(request: RequestDefinition): Body {
+  if (request.body.type !== 'unsupported') return request.body;
+  const body = convertBody(request.body.original, request.headers, request.name, {});
+  if (body.type === 'binary') return { type: 'binary', filePath: '' };
+  if (body.type === 'multipart') {
+    return {
+      type: 'multipart',
+      fields: body.fields.map((f) => (f.kind === 'file' ? { ...f, value: '' } : f)),
+    };
+  }
+  return body;
+}
+
+/** File paths are kept here; the import service clears them all (with a warning) afterwards. */
+export function convertBody(
+  raw: unknown,
+  headers: KeyValue[],
+  name: string,
+  warnings: Warnings,
+): Body {
   const body = asRecord(raw);
   if (!body || body.disabled === true || body.mode === undefined) return { type: 'none' };
-  if (body.mode === 'raw') {
-    const language = str(asRecord(asRecord(body.options)?.raw)?.language);
-    const jsonHeader = headers.some(
-      (h) => h.enabled && h.key.toLowerCase() === 'content-type' && h.value.includes('json'),
-    );
-    if (language === 'json' || (language === '' && jsonHeader)) {
-      return { type: 'json', text: str(body.raw) };
+  switch (body.mode) {
+    case 'raw': {
+      const language = str(asRecord(asRecord(body.options)?.raw)?.language);
+      const jsonHeader = headers.some(
+        (h) => h.enabled && h.key.toLowerCase() === 'content-type' && h.value.includes('json'),
+      );
+      if (language === 'json' || (language === '' && jsonHeader)) {
+        return { type: 'json', text: str(body.raw) };
+      }
+      return {
+        type: 'raw',
+        language: RAW_LANGUAGES.includes(language) ? (language as RawLanguage) : 'text',
+        text: str(body.raw),
+      };
     }
-  }
-  if (body.mode === 'urlencoded') {
-    return { type: 'form-urlencoded', fields: asArray(body.urlencoded).flatMap(convertKeyValue) };
+    case 'urlencoded':
+      return { type: 'form-urlencoded', fields: asArray(body.urlencoded).flatMap(convertKeyValue) };
+    case 'graphql': {
+      const graphql = asRecord(body.graphql);
+      return { type: 'graphql', query: str(graphql?.query), variables: str(graphql?.variables) };
+    }
+    case 'formdata':
+      return { type: 'multipart', fields: asArray(body.formdata).flatMap(convertFormField) };
+    case 'file':
+      return { type: 'binary', filePath: fileSrc(asRecord(body.file)?.src) };
   }
   addWarning(warnings, `Unsupported body type (${str(body.mode) || 'unknown'})`, name);
   return { type: 'unsupported', original: raw };
 }
 
-/** `undefined` inherits from the parent; `noauth` clears; bearer is supported; the rest warn. */
+function convertFormField(raw: unknown): MultipartField[] {
+  const kv = asRecord(raw);
+  if (!kv) return [];
+  const description = describe(kv.description);
+  const file = kv.type === 'file';
+  return [
+    {
+      key: str(kv.key),
+      enabled: kv.disabled !== true,
+      kind: file ? 'file' : 'text',
+      value: file ? fileSrc(kv.src) : str(kv.value),
+      ...(description ? { description } : {}),
+    },
+  ];
+}
+
+/** Postman `src` is a path or a list of paths; Hubble keeps one. */
+function fileSrc(src: unknown): string {
+  return str(Array.isArray(src) ? src[0] : src);
+}
+
+/** Postman auth parameters: v2.1 `[{ key, value }]` or v2.0 `{ key: value }`. */
+function authParams(auth: Json, type: string): Record<string, string> {
+  const raw = auth[type];
+  const entries = Array.isArray(raw)
+    ? raw.flatMap((e: unknown) => {
+        const kv = asRecord(e);
+        return kv ? [[str(kv.key), str(kv.value)]] : [];
+      })
+    : Object.entries(asRecord(raw) ?? {}).map(([k, v]) => [k, str(v)]);
+  return Object.fromEntries(entries) as Record<string, string>;
+}
+
+/**
+ * `undefined` inherits from the parent; `noauth` clears; bearer, basic, apikey and the
+ * client-credentials / authorization-code OAuth 2.0 grants are mapped (tokens are not
+ * imported); the rest warn.
+ */
 function convertAuth(raw: unknown, inherited: Auth, name: string, warnings: Warnings): Auth {
   const auth = asRecord(raw);
   if (!auth) return inherited;
   const type = str(auth.type);
   if (type === 'inherit') return inherited;
   if (type === 'noauth' || type === '') return { type: 'none' };
-  if (type === 'bearer') {
-    const bearer = auth.bearer;
-    // v2.1: [{ key: 'token', value }]; v2.0: { token }.
-    const token = Array.isArray(bearer)
-      ? str(
-          asArray(bearer)
-            .map(asRecord)
-            .find((e) => e?.key === 'token')?.value,
-        )
-      : str(asRecord(bearer)?.token);
-    return { type: 'bearer', token };
+  const p = authParams(auth, type);
+  const get = (key: string): string => p[key] ?? '';
+  if (type === 'bearer') return { type: 'bearer', token: get('token') };
+  if (type === 'basic')
+    return { type: 'basic', username: get('username'), password: get('password') };
+  if (type === 'apikey') {
+    return {
+      type: 'apikey',
+      key: get('key'),
+      value: get('value'),
+      addTo: get('in') === 'query' ? 'query' : 'header',
+    };
   }
-  addWarning(warnings, `Unsupported auth (${type})`, name);
+  const grant = get('grant_type') || 'authorization_code';
+  if (
+    type === 'oauth2' &&
+    ['client_credentials', 'authorization_code', 'authorization_code_with_pkce'].includes(grant)
+  ) {
+    // Hubble listens for the login redirect on this machine; any other URI could never work.
+    let redirectUri = get('redirect_uri') || DEFAULT_REDIRECT_URI;
+    if (!isLoopbackHttpUrl(redirectUri)) {
+      addWarning(warnings, `OAuth 2.0 redirect URI replaced with ${DEFAULT_REDIRECT_URI}`, name);
+      redirectUri = DEFAULT_REDIRECT_URI;
+    }
+    if ((get('addTokenTo') || 'header') !== 'header') {
+      addWarning(warnings, 'OAuth 2.0 token is sent in the Authorization header', name);
+    }
+    return {
+      type: 'oauth2',
+      grantType: grant === 'client_credentials' ? 'client_credentials' : 'authorization_code',
+      accessTokenUrl: get('accessTokenUrl'),
+      authUrl: get('authUrl'),
+      clientId: get('clientId'),
+      clientSecret: get('clientSecret'),
+      scope: get('scope'),
+      redirectUri,
+      clientAuth: get('client_authentication') === 'body' ? 'body' : 'header',
+      accessToken: '',
+      refreshToken: '',
+      expiresAt: null,
+      headerPrefix: get('headerPrefix') || 'Bearer',
+    };
+  }
+  addWarning(warnings, `Unsupported auth (${type === 'oauth2' ? `oauth2 ${grant}` : type})`, name);
   return { type: 'none' };
 }
 
@@ -263,13 +373,49 @@ function exportRequest(req: RequestDefinition): Json {
     method: req.method,
     header: req.headers.map(exportKeyValue),
     url: exportUrl(req.url, req.params),
-    auth:
-      req.auth.type === 'bearer'
-        ? { type: 'bearer', bearer: [{ key: 'token', value: req.auth.token, type: 'string' }] }
-        : { type: 'noauth' },
+    auth: exportAuth(req.auth),
     ...exportBody(req.body),
     ...(req.docs ? { description: req.docs } : {}),
   };
+}
+
+function exportAuth(auth: Auth): Json {
+  const params = (values: Record<string, string>): Json[] =>
+    Object.entries(values).map(([key, value]) => ({ key, value, type: 'string' }));
+  switch (auth.type) {
+    case 'none':
+      return { type: 'noauth' };
+    case 'bearer':
+      return { type: 'bearer', bearer: params({ token: auth.token }) };
+    case 'basic':
+      return { type: 'basic', basic: params({ username: auth.username, password: auth.password }) };
+    case 'apikey':
+      return {
+        type: 'apikey',
+        apikey: params({ key: auth.key, value: auth.value, in: auth.addTo }),
+      };
+    case 'oauth2':
+      // Tokens are not exported. Hubble always uses PKCE for the authorization code grant.
+      return {
+        type: 'oauth2',
+        oauth2: params({
+          grant_type:
+            auth.grantType === 'client_credentials'
+              ? 'client_credentials'
+              : 'authorization_code_with_pkce',
+          ...(auth.grantType === 'authorization_code' ? { challengeAlgorithm: 'S256' } : {}),
+          accessTokenUrl: auth.accessTokenUrl,
+          authUrl: auth.authUrl,
+          clientId: auth.clientId,
+          clientSecret: auth.clientSecret,
+          scope: auth.scope,
+          redirect_uri: auth.redirectUri,
+          client_authentication: auth.clientAuth,
+          headerPrefix: auth.headerPrefix,
+          addTokenTo: 'header',
+        }),
+      };
+  }
 }
 
 function exportBody(body: Body): Json {
@@ -278,8 +424,32 @@ function exportBody(body: Body): Json {
       return {};
     case 'json':
       return { body: { mode: 'raw', raw: body.text, options: { raw: { language: 'json' } } } };
+    case 'raw':
+      return {
+        body: { mode: 'raw', raw: body.text, options: { raw: { language: body.language } } },
+      };
     case 'form-urlencoded':
       return { body: { mode: 'urlencoded', urlencoded: body.fields.map(exportKeyValue) } };
+    case 'graphql':
+      return {
+        body: { mode: 'graphql', graphql: { query: body.query, variables: body.variables } },
+      };
+    case 'multipart':
+      return {
+        body: {
+          mode: 'formdata',
+          formdata: body.fields.map((f) => ({
+            key: f.key,
+            ...(f.kind === 'file'
+              ? { type: 'file', src: f.value }
+              : { type: 'text', value: f.value }),
+            ...(f.enabled ? {} : { disabled: true }),
+            ...(f.description ? { description: f.description } : {}),
+          })),
+        },
+      };
+    case 'binary':
+      return { body: { mode: 'file', file: { src: body.filePath } } };
     case 'unsupported':
       return { body: body.original };
   }

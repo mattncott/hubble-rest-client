@@ -11,10 +11,12 @@ import { InMemoryStorage } from '../../../../test/support/in-memory-storage';
 import type { HubbleExport, Project } from '../../../shared/models';
 import { buildHubbleExport } from './hubble';
 import {
+  FILE_PATHS_CLEARED,
   ImportExportService,
   parseImport,
   redactEnvironment,
   redactProject,
+  stripFilePaths,
 } from './import-export-service';
 import { POSTMAN_SCHEMA_V21 } from './postman';
 
@@ -32,7 +34,7 @@ const hubbleText = (projects: Project[], environments = [makeEnvironment()]) =>
   JSON.stringify(buildHubbleExport(projects, environments, '1.0.0'));
 const postmanText = JSON.stringify({
   info: { _postman_id: 'pm-1', name: 'PM', schema: POSTMAN_SCHEMA_V21 },
-  item: [{ name: 'R', request: { url: 'http://x', auth: { type: 'basic' } } }],
+  item: [{ name: 'R', request: { url: 'http://x', auth: { type: 'digest' } } }],
 });
 
 describe('parseImport', () => {
@@ -40,7 +42,7 @@ describe('parseImport', () => {
     expect(parseImport(hubbleText([makeProject()])).kind).toBe('hubble');
     expect(parseImport(postmanText)).toMatchObject({
       kind: 'postman-collection',
-      warnings: { 'Unsupported auth (basic)': ['R'] },
+      warnings: { 'Unsupported auth (digest)': ['R'] },
     });
     expect(parseImport(JSON.stringify({ name: 'E', values: [] }))).toMatchObject({
       kind: 'postman-environment',
@@ -98,6 +100,33 @@ describe('ImportExportService.import', () => {
     expect((await storage.listProjects()).map((p) => p.name)).toEqual(['New']);
   });
 
+  it('replace deletes the history of requests the new version no longer has', async () => {
+    const kept = makeRequest();
+    const dropped = makeRequest();
+    const project = makeProject({ items: [kept, makeFolder([dropped])] });
+    await storage.saveProject(project);
+    const entry = {
+      id: 'h',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'GET',
+      url: 'x',
+      status: 200,
+      statusText: 'OK',
+      headers: [],
+      bodyText: '',
+      contentType: '',
+      sizeBytes: 0,
+      timeMs: 1,
+      truncated: false,
+    };
+    await storage.addHistory(kept.id, entry);
+    await storage.addHistory(dropped.id, entry);
+
+    await service.import(hubbleText([{ ...project, items: [kept] }], []), 'replace');
+    expect(await storage.listHistory(kept.id)).toHaveLength(1);
+    expect(await storage.listHistory(dropped.id)).toEqual([]);
+  });
+
   it('copy keeps the existing items and adds renamed copies with new ids', async () => {
     const project = makeProject({ name: 'API' });
     const env = makeEnvironment({ name: 'Dev' });
@@ -121,7 +150,7 @@ describe('ImportExportService.import', () => {
 
   it('returns Postman warnings in the summary', async () => {
     expect((await service.import(postmanText, 'replace')).warnings).toEqual({
-      'Unsupported auth (basic)': ['R'],
+      'Unsupported auth (digest)': ['R'],
     });
   });
 
@@ -154,6 +183,39 @@ describe('secret redaction', () => {
     expect(plain).toMatchObject({ auth: { type: 'none' } });
   });
 
+  it('blanks every credential field of every auth type', () => {
+    const redacted = redactProject(
+      makeProject({
+        items: [
+          makeRequest({ auth: { type: 'basic', username: 'u', password: 'p' } }),
+          makeRequest({ auth: { type: 'apikey', key: 'k', value: 'v', addTo: 'header' } }),
+          makeRequest({
+            auth: {
+              type: 'oauth2',
+              grantType: 'client_credentials',
+              accessTokenUrl: 'u',
+              authUrl: '',
+              clientId: 'id',
+              clientSecret: 'cs',
+              scope: '',
+              redirectUri: '',
+              clientAuth: 'header',
+              accessToken: 'at',
+              refreshToken: '{{rt}}',
+              expiresAt: null,
+              headerPrefix: 'Bearer',
+            },
+          }),
+        ],
+      }),
+    );
+    expect(redacted.items.map((i) => (i.kind === 'request' ? i.auth : null))).toMatchObject([
+      { username: 'u', password: '' },
+      { key: 'k', value: '' },
+      { clientId: 'id', clientSecret: '', accessToken: '', refreshToken: '{{rt}}' },
+    ]);
+  });
+
   it('blanks secret environment values', () => {
     const env = makeEnvironment({
       variables: [variable('a', '1', { secret: true }), variable('b', '2')],
@@ -162,6 +224,91 @@ describe('secret redaction', () => {
       variable('a', '', { secret: true }),
       variable('b', '2'),
     ]);
+  });
+});
+
+describe('file paths', () => {
+  const withFiles = () =>
+    makeProject({
+      items: [
+        makeFolder([
+          makeRequest({ name: 'Bin', body: { type: 'binary', filePath: 'C:\\Users\\me\\a.bin' } }),
+        ]),
+        makeRequest({
+          name: 'Form',
+          body: {
+            type: 'multipart',
+            fields: [
+              { key: 't', value: 'keep', kind: 'text', enabled: true },
+              { key: 'f', value: '/home/me/x', kind: 'file', enabled: true },
+            ],
+          },
+        }),
+        makeRequest({ name: 'Empty', body: { type: 'binary', filePath: '' } }),
+      ],
+    });
+
+  it('clears every path on a Hubble import, with a warning', () => {
+    const parsed = parseImport(hubbleText([withFiles()]));
+    expect(JSON.stringify(parsed.projects)).not.toMatch(/a\.bin|home/);
+    expect(JSON.stringify(parsed.projects)).toContain('keep');
+    expect(parsed.warnings).toEqual({ [FILE_PATHS_CLEARED]: ['Bin', 'Form'] });
+  });
+
+  it('never exports paths, Hubble or Postman, with or without secrets', async () => {
+    await storage.saveProject(withFiles());
+    for (const includeSecrets of [true, false]) {
+      expect((await service.exportHubble(null, includeSecrets)).content).not.toMatch(/a\.bin|home/);
+      const postman = await service.exportPostman(includeSecrets);
+      expect(postman.map((f) => f.content).join()).not.toMatch(/a\.bin|home/);
+    }
+  });
+
+  it('converts phase-1 unsupported Postman bodies again, clearing their paths', () => {
+    const unsupported = (name: string, original: unknown) =>
+      makeRequest({ name, body: { type: 'unsupported', original } });
+    const { project, cleared } = stripFilePaths(
+      makeProject({
+        items: [
+          unsupported('Form', {
+            mode: 'formdata',
+            formdata: [{ key: 'f', type: 'file', src: '/home/me/x' }],
+          }),
+          unsupported('File', { mode: 'file', file: { src: 'C:\\Users\\me\\a.bin' } }),
+          unsupported('Gql', { mode: 'graphql', graphql: { query: '{a}', variables: '' } }),
+          unsupported('Odd', { mode: 'weird', weird: [{ src: '/home/me/y' }] }),
+        ],
+      }),
+    );
+    expect(project.items.map((i) => i.kind === 'request' && i.body)).toEqual([
+      { type: 'multipart', fields: [{ key: 'f', value: '', kind: 'file', enabled: true }] },
+      { type: 'binary', filePath: '' },
+      { type: 'graphql', query: '{a}', variables: '' },
+      { type: 'unsupported', original: { mode: 'weird', weird: [{ src: '' }] } },
+    ]);
+    expect(cleared).toEqual(['Form', 'File', 'Odd']);
+  });
+
+  it('never exports src paths kept in an unsupported body', async () => {
+    await storage.saveProject(
+      makeProject({
+        items: [
+          makeRequest({
+            body: { type: 'unsupported', original: { mode: 'weird', src: ['/home/me/z'] } },
+          }),
+        ],
+      }),
+    );
+    for (const includeSecrets of [true, false]) {
+      expect((await service.exportHubble(null, includeSecrets)).content).not.toContain('home');
+      const postman = await service.exportPostman(includeSecrets);
+      expect(postman.map((f) => f.content).join()).not.toContain('home');
+    }
+  });
+
+  it('stripFilePaths leaves other bodies alone', () => {
+    const project = makeProject({ items: [makeRequest()] });
+    expect(stripFilePaths(project)).toEqual({ project, cleared: [] });
   });
 });
 

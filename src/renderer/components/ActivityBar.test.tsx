@@ -25,6 +25,10 @@ describe('ActivityBar', () => {
     });
     expect(screen.getByTestId('activity-import-export').className).toContain('active');
 
+    fireEvent.click(screen.getByTestId('activity-cookies'));
+    expect(useUi.getState().modal).toEqual({ kind: 'cookies' });
+    expect(screen.getByTestId('activity-cookies').className).toContain('active');
+
     fireEvent.click(screen.getByTestId('activity-settings'));
     expect(screen.getByTestId('activity-settings').className).toContain('active');
 

@@ -3,7 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { JsonFileStorage } from '../../src/main/services/storage/json-file-storage';
-import { makeEnvironment, makeProject, makeRequest, variable } from '../support/builders';
+import { SECRET_AUTH_FIELDS, type Auth } from '../../src/shared/models';
+import {
+  makeEnvironment,
+  makeFolder,
+  makeProject,
+  makeRequest,
+  variable,
+} from '../support/builders';
 import { FakeCipher } from '../support/fakes';
 
 let root: string;
@@ -129,6 +136,55 @@ describe('JsonFileStorage on a real filesystem', () => {
       expect(await open().getProject(project.id)).toEqual(project);
     });
 
+    it('seals every SECRET_AUTH_FIELDS field of every auth type, nested in folders too', async () => {
+      const secret = (field: string) => `PLAINTEXT-${field}`;
+      const auths: Auth[] = [
+        { type: 'bearer', token: secret('token'), prefix: 'Bearer' },
+        { type: 'basic', username: 'visible-user', password: secret('password') },
+        { type: 'apikey', key: 'X-Key', value: secret('value'), addTo: 'query' },
+        {
+          type: 'oauth2',
+          grantType: 'authorization_code',
+          accessTokenUrl: 'https://id.test/token',
+          authUrl: 'https://id.test/auth',
+          clientId: 'visible-client',
+          clientSecret: secret('clientSecret'),
+          scope: 'read',
+          redirectUri: 'http://127.0.0.1:53682/callback',
+          clientAuth: 'header',
+          accessToken: secret('accessToken'),
+          refreshToken: secret('refreshToken'),
+          expiresAt: 1,
+          headerPrefix: 'Bearer',
+        },
+      ];
+      // Every type with secrets is covered here, so a new secret field cannot be missed.
+      const covered = auths.flatMap((a) => SECRET_AUTH_FIELDS[a.type]);
+      expect(covered.sort()).toEqual(Object.values(SECRET_AUTH_FIELDS).flat().sort());
+
+      const project = makeProject({
+        items: [makeFolder(auths.map((auth) => makeRequest({ auth })))],
+      });
+      await open().saveProject(project);
+      const onDisk = await readFile(projectFile(project.id), 'utf8');
+      expect(onDisk).not.toContain('PLAINTEXT');
+      expect(onDisk.match(/"\$enc"/g)).toHaveLength(covered.length);
+      expect(onDisk).toContain('visible-user');
+      expect(onDisk).toContain('visible-client');
+      expect(await open().getProject(project.id)).toEqual(project);
+    });
+
+    it('seals cookie values on disk', async () => {
+      const storage = open();
+      await storage.saveCookies([{ key: 'sid', value: 'PLAINTEXT-COOKIE', domain: 'a.test' }]);
+      const onDisk = await readFile(join(dataDir, 'cookies.json'), 'utf8');
+      expect(onDisk).not.toContain('PLAINTEXT');
+      expect(onDisk).toContain('"sid"');
+      expect(await open().loadCookies()).toEqual([
+        { key: 'sid', value: 'PLAINTEXT-COOKIE', domain: 'a.test' },
+      ]);
+    });
+
     it('falls back to $plain and reports secretsEncrypted=false without a keyring', async () => {
       cipher.available = false;
       const storage = open();
@@ -143,7 +199,7 @@ describe('JsonFileStorage on a real filesystem', () => {
     });
 
     it('keeps an imported unsupported body that contains a {"$plain": …} object', async () => {
-      const original = { mode: 'graphql', graphql: { $plain: 'query { me }' } };
+      const original = { mode: 'weird', graphql: { $plain: 'query { me }' } };
       const project = makeProject({
         items: [makeRequest({ body: { type: 'unsupported', original } })],
       });
@@ -155,7 +211,7 @@ describe('JsonFileStorage on a real filesystem', () => {
       const project = makeProject({
         items: [
           makeRequest({
-            body: { type: 'unsupported', original: { mode: 'file', file: { $enc: 'abc' } } },
+            body: { type: 'unsupported', original: { mode: 'weird', file: { $enc: 'abc' } } },
           }),
         ],
       });

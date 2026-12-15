@@ -1,6 +1,6 @@
 import { useUi } from '../stores/ui-store';
 
-/** Slim left rail: workspace, environments, import/export; settings pinned to the bottom. */
+/** Slim left rail: workspace, environments, import/export, cookies; settings pinned to the bottom. */
 export function ActivityBar() {
   const modal = useUi((s) => s.modal);
   const { openModal, closeModal } = useUi.getState();
@@ -22,6 +22,15 @@ export function ActivityBar() {
       active: modal?.kind === 'import' || modal?.kind === 'export',
       run: () => {
         openModal({ kind: 'import' });
+      },
+    },
+    {
+      id: 'cookies',
+      icon: '◔',
+      label: 'Cookies',
+      active: modal?.kind === 'cookies',
+      run: () => {
+        openModal({ kind: 'cookies' });
       },
     },
   ];

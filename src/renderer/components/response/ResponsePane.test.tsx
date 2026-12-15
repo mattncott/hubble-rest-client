@@ -8,7 +8,7 @@ import {
   resetStores,
   type FakeApi,
 } from '../../../../test/support/renderer';
-import type { ResponseResult } from '../../../shared/models';
+import type { HistoryEntry, ResponseResult } from '../../../shared/models';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
 import { ResponsePane } from './ResponsePane';
@@ -183,6 +183,59 @@ describe('ResponsePane', () => {
           expect.objectContaining({ fileName: 'response.vnd.api' }),
         );
       });
+    });
+  });
+});
+
+describe('ResponsePane history', () => {
+  const entry = (id: string, patch: Partial<HistoryEntry> = {}): HistoryEntry => ({
+    id,
+    timestamp: '2026-03-04T05:06:07.000Z',
+    method: 'GET',
+    url: '{{base}}/items',
+    ...okResponse({ bodyText: `{"from":"${id}"}` }),
+    ...patch,
+  });
+
+  it('lists saved responses and shows one read-only with a banner, then the latest again', async () => {
+    api.history.list.mockResolvedValue([entry('h1'), entry('h2', { error: 'down', status: 0 })]);
+    show({ bodyText: '{"latest":true}' });
+    fireEvent.click(screen.getByTestId('response-history-button'));
+    expect(await screen.findByTestId('history-entry-1')).toBeTruthy();
+    expect(screen.getByTestId('history-entry-1').textContent).toContain('Error');
+    expect(api.history.list).toHaveBeenCalledWith('r1');
+    fireEvent.click(screen.getByTestId('history-entry-0'));
+
+    const banner = screen.getByTestId('history-banner');
+    expect(banner.textContent).toContain('Viewing history from');
+    expect(banner.textContent).toContain('GET {{base}}/items');
+    const preview = () =>
+      editorView(
+        screen.getByTestId('response-preview').parentElement ?? document,
+      ).state.doc.toString();
+    expect(preview()).toContain('"from": "h1"');
+
+    fireEvent.click(screen.getByTestId('response-history-button'));
+    fireEvent.click(await screen.findByTestId('history-latest'));
+    expect(screen.queryByTestId('history-banner')).toBeNull();
+    expect(preview()).toContain('"latest": true');
+
+    act(() => {
+      useTabs.getState().viewHistory('r1', entry('h3', { truncated: true }));
+    });
+    expect(screen.getByTestId('response-truncated').textContent).toContain('1 MB');
+    fireEvent.click(screen.getByTestId('history-back'));
+    expect(useTabs.getState().viewing).toEqual({});
+  });
+
+  it('says when there is no history, and reports a failed load', async () => {
+    render(<ResponsePane />);
+    fireEvent.click(screen.getByTestId('response-history-button'));
+    fireEvent.click(await screen.findByTestId('history-empty'));
+    api.history.list.mockRejectedValue(new Error('disk'));
+    fireEvent.click(screen.getByTestId('response-history-button'));
+    await waitFor(() => {
+      expect(toasts()).toContain('error: Could not load history: disk');
     });
   });
 });

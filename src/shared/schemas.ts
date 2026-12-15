@@ -1,8 +1,23 @@
 /** zod schemas for entities and for every renderer → main IPC payload. */
 import { z } from 'zod';
 import type { Channel, IpcArgs } from './ipc-contract';
-import type { Environment, KeyValue, Project, Settings, TreeItem, Variable } from './models';
-import { ID_PATTERN, MAX_IMPORT_BYTES, MAX_SAVE_BODY_BYTES, METHOD_PATTERN } from './constants';
+import type {
+  Environment,
+  HistoryEntry,
+  KeyValue,
+  MultipartField,
+  Project,
+  Settings,
+  TreeItem,
+  Variable,
+} from './models';
+import {
+  ID_PATTERN,
+  MAX_IMPORT_BYTES,
+  MAX_PICKED_FILES,
+  MAX_SAVE_BODY_BYTES,
+  METHOD_PATTERN,
+} from './constants';
 
 /** Ids become file names, so they are restricted to a safe alphabet. */
 const id = z.string().regex(ID_PATTERN, 'Invalid id');
@@ -23,15 +38,58 @@ export const variableSchema: z.ZodType<Variable> = z.object({
   enabled: z.boolean(),
 });
 
+const filePath = z.string().max(4096);
+
+export const multipartFieldSchema: z.ZodType<MultipartField> = z.object({
+  key: text,
+  enabled: z.boolean(),
+  description: text.exactOptional(),
+  kind: z.enum(['text', 'file']),
+  value: text,
+});
+
 const authSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }),
   z.object({ type: z.literal('bearer'), token: text, prefix: text.exactOptional() }),
+  z.object({ type: z.literal('basic'), username: text, password: text }),
+  z.object({
+    type: z.literal('apikey'),
+    key: text,
+    value: text,
+    addTo: z.enum(['header', 'query']),
+  }),
+  z.object({
+    type: z.literal('oauth2'),
+    grantType: z.enum(['client_credentials', 'authorization_code']),
+    accessTokenUrl: text,
+    authUrl: text,
+    clientId: text,
+    clientSecret: text,
+    scope: text,
+    redirectUri: text,
+    clientAuth: z.enum(['header', 'body']),
+    accessToken: text,
+    refreshToken: text,
+    expiresAt: z.number().nullable(),
+    headerPrefix: text,
+  }),
 ]);
 
 const bodySchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }),
   z.object({ type: z.literal('json'), text }),
   z.object({ type: z.literal('form-urlencoded'), fields: z.array(keyValueSchema) }),
+  z.object({
+    type: z.literal('raw'),
+    language: z.enum(['text', 'xml', 'html', 'javascript']),
+    text,
+  }),
+  z.object({ type: z.literal('graphql'), query: text, variables: text }),
+  z.object({
+    type: z.literal('multipart'),
+    fields: z.array(multipartFieldSchema),
+  }),
+  z.object({ type: z.literal('binary'), filePath }),
   z.object({ type: z.literal('unsupported'), original: z.unknown() }),
 ]);
 
@@ -84,12 +142,15 @@ const settingsShape = z.object({
   sidebarWidth: z.number().min(0).max(10_000),
   requestPaneRatio: z.number().min(0).max(1),
   secretsEncrypted: z.boolean(),
+  saveHistory: z.boolean(),
+  cookiesEnabled: z.boolean(),
+  pickedFiles: z.array(filePath).max(MAX_PICKED_FILES),
 });
 
 export const settingsSchema: z.ZodType<Settings> = settingsShape;
 
-/** Settings the renderer may change. `secretsEncrypted` is owned by main. */
-const patchShape = settingsShape.omit({ secretsEncrypted: true }).shape;
+/** Settings the renderer may change. `secretsEncrypted` and `pickedFiles` are owned by main. */
+const patchShape = settingsShape.omit({ secretsEncrypted: true, pickedFiles: true }).shape;
 type PatchShape = typeof patchShape;
 // `.partial()` would allow explicit `undefined` values; exactOptional matches `Partial<Settings>`.
 export const settingsPatchSchema: z.ZodType<Partial<Settings>> = z.object(
@@ -98,7 +159,25 @@ export const settingsPatchSchema: z.ZodType<Partial<Settings>> = z.object(
   },
 );
 
+export const historyEntrySchema: z.ZodType<HistoryEntry> = z.object({
+  id,
+  timestamp: z.string(),
+  method: z.string(),
+  url: text,
+  status: z.number(),
+  statusText: z.string(),
+  headers: z.array(z.tuple([z.string(), z.string()])),
+  contentType: z.string(),
+  bodyText: text,
+  bodyBase64: text.exactOptional(),
+  sizeBytes: z.number(),
+  timeMs: z.number(),
+  truncated: z.boolean(),
+  error: z.string().exactOptional(),
+});
+
 const none = z.tuple([]);
+const requestArgs = z.tuple([z.object({ projectId: id, request: requestSchema })]);
 
 export const ipcArgSchemas: { [C in Channel]: z.ZodType<IpcArgs<C>> } = {
   'app:info': none,
@@ -118,6 +197,17 @@ export const ipcArgSchemas: { [C in Channel]: z.ZodType<IpcArgs<C>> } = {
       fileName: z.string().min(1).max(255),
     }),
   ]),
+  'http:curl': requestArgs,
+  'files:pick': none,
+  'oauth:getToken': requestArgs,
+  'oauth:cancel': z.tuple([id]),
+  'history:list': z.tuple([id]),
+  'history:delete': z.tuple([z.array(id).max(100_000).nullable()]),
+  'cookies:list': none,
+  'cookies:delete': z.tuple([
+    z.object({ domain: z.string().max(500), path: z.string().max(4096), name: text }),
+  ]),
+  'cookies:clear': none,
   'io:inspect': z.tuple([z.string().max(MAX_IMPORT_BYTES)]),
   'io:import': z.tuple([
     z.object({

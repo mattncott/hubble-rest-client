@@ -254,6 +254,44 @@ describe('duplicate, remove and move', () => {
     expect(ws().projects.map((p) => p.id)).toEqual(['p1']);
   });
 
+  it('deletes the response history of every removed request', async () => {
+    await ws().remove('p1', 'top');
+    expect(api.history.delete).toHaveBeenLastCalledWith(['top']);
+    await ws().remove('p1', 'outer');
+    expect(api.history.delete).toHaveBeenLastCalledWith(['leaf']);
+    await ws().remove('p1', 'nope');
+    await ws().remove('p2', null); // No requests: nothing to delete.
+    expect(api.history.delete).toHaveBeenCalledTimes(2);
+  });
+
+  it('deletes history only after the delete is on disk, and not when it failed', async () => {
+    const order: string[] = [];
+    api.workspace.save.mockImplementation(() => {
+      order.push('save');
+      return Promise.resolve(undefined);
+    });
+    api.history.delete.mockImplementation(() => {
+      order.push('history');
+      return Promise.resolve(undefined);
+    });
+    await ws().remove('p1', 'top');
+    expect(order).toEqual(['save', 'history']);
+
+    api.workspace.save.mockRejectedValue(new Error('disk'));
+    api.workspace.delete.mockRejectedValue(new Error('locked'));
+    await ws().remove('p1', 'outer');
+    await ws().remove('p1', null);
+    expect(api.history.delete).toHaveBeenCalledOnce();
+  });
+
+  it('reports a failed history delete', async () => {
+    api.history.delete.mockRejectedValue(new Error('busy'));
+    await ws().remove('p1', null);
+    await vi.waitFor(() => {
+      expect(toasts()).toContain('error: Could not delete response history: busy');
+    });
+  });
+
   it('keeps a project whose delete failed, and says so', async () => {
     api.workspace.delete.mockRejectedValue(new Error('locked'));
     await ws().remove('p2', null);

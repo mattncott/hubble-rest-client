@@ -21,6 +21,16 @@ export class FileDialogs {
     return result.filePath;
   }
 
+  /** Asks for one file to read later (request bodies). Returns its path, or null if cancelled. */
+  async openFile(): Promise<string | null> {
+    const options: Electron.OpenDialogOptions = { title: 'Choose file', properties: ['openFile'] };
+    const window = BrowserWindow.getFocusedWindow();
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options);
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  }
+
   /** Asks for a folder and writes every file into it. Returns the folder, or null if cancelled. */
   async saveToFolder(files: FileToWrite[]): Promise<string | null> {
     const options: Electron.OpenDialogOptions = {

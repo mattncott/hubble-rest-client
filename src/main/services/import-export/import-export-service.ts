@@ -1,19 +1,23 @@
 import type { ImportConflictMode, ImportInspection } from '../../../shared/ipc-contract';
-import type {
-  Environment,
-  Id,
-  ImportKind,
-  ImportSummary,
-  Project,
-  TreeItem,
-  Variable,
+import {
+  SECRET_AUTH_FIELDS,
+  type Body,
+  type Environment,
+  type Id,
+  type ImportKind,
+  type ImportSummary,
+  type Project,
+  type RequestDefinition,
+  type TreeItem,
+  type Variable,
 } from '../../../shared/models';
-import { copyProject, countRequests, newId } from '../../../shared/tree';
+import { copyProject, countRequests, forEachRequest, newId } from '../../../shared/tree';
 import { VARIABLE_PATTERN } from '../../../shared/variables';
 import type { StorageProvider } from '../storage/types';
 import type { TelemetryService } from '../telemetry/types';
 import { buildHubbleExport, isHubbleExport, parseHubbleExport } from './hubble';
 import {
+  convertBody,
   exportCollection,
   exportEnvironment,
   importCollection,
@@ -21,7 +25,9 @@ import {
   isPostmanCollection,
   isPostmanEnvironment,
 } from './postman';
-import type { Warnings } from './warnings';
+import { addWarning, type Warnings } from './warnings';
+
+export const FILE_PATHS_CLEARED = 'File paths were cleared; pick the files again';
 
 interface ParsedImport {
   kind: ImportKind;
@@ -73,6 +79,17 @@ export class ImportExportService {
           ? copyProject(project, now)
           : { ...project, updatedAt: now };
       await this.storage.workspace.saveProject(toSave);
+      // A replaced project's requests that are gone take their response history with them.
+      const replaced = projects.find((p) => p.id === toSave.id);
+      if (replaced) {
+        const kept = new Set<Id>();
+        forEachRequest(toSave.items, (r) => kept.add(r.id));
+        const gone: Id[] = [];
+        forEachRequest(replaced.items, (r) => {
+          if (!kept.has(r.id)) gone.push(r.id);
+        });
+        if (gone.length > 0) await this.storage.history.deleteHistory(gone);
+      }
     }
     for (const env of parsed.environments) {
       const toSave =
@@ -100,7 +117,9 @@ export class ImportExportService {
         : [[await this.storage.workspace.getProject(projectId)], []];
     this.telemetry.track('export', { kind: 'hubble' });
     const data = buildHubbleExport(
-      includeSecrets ? projects : projects.map(redactProject),
+      (includeSecrets ? projects : projects.map(redactProject)).map(
+        (p) => stripFilePaths(p).project,
+      ),
       includeSecrets ? environments : environments.map(redactEnvironment),
       this.appVersion,
     );
@@ -122,7 +141,9 @@ export class ImportExportService {
     return [
       ...projects.map((p) => ({
         fileName: unique(safeFileName(p.name), '.postman_collection.json'),
-        content: json(exportCollection(includeSecrets ? p : redactProject(p))),
+        content: json(
+          exportCollection(stripFilePaths(includeSecrets ? p : redactProject(p)).project),
+        ),
       })),
       ...environments.map((e) => ({
         fileName: unique(safeFileName(e.name), '.postman_environment.json'),
@@ -139,7 +160,77 @@ export class ImportExportService {
   }
 }
 
+/** Every file path is cleared on import and export: paths are machine-specific and leak the username. */
 export function parseImport(text: string): ParsedImport {
+  const parsed = parseFile(text);
+  const projects = parsed.projects.map((p) => {
+    const { project, cleared } = stripFilePaths(p);
+    for (const name of cleared) addWarning(parsed.warnings, FILE_PATHS_CLEARED, name);
+    return project;
+  });
+  return { ...parsed, projects };
+}
+
+/**
+ * Blanks multipart file fields and binary body paths. `cleared` names requests that had one.
+ * A Postman body kept as unsupported (phase 1 imports) is converted again now that more types
+ * are supported; if it still is not, every `src` path inside it is blanked.
+ */
+export function stripFilePaths(project: Project): { project: Project; cleared: string[] } {
+  const cleared: string[] = [];
+  const stripBody = (r: RequestDefinition): Body => {
+    let { body } = r;
+    if (body.type === 'unsupported') {
+      body = convertBody(body.original, r.headers, r.name, {});
+      if (body.type === 'unsupported') {
+        const { original, removed } = stripSrc(body.original);
+        if (removed) cleared.push(r.name);
+        return { type: 'unsupported', original };
+      }
+    }
+    if (body.type === 'binary' && body.filePath !== '') {
+      cleared.push(r.name);
+      return { type: 'binary', filePath: '' };
+    }
+    if (body.type === 'multipart' && body.fields.some((f) => f.kind === 'file' && f.value !== '')) {
+      cleared.push(r.name);
+      return {
+        type: 'multipart',
+        fields: body.fields.map((f) => (f.kind === 'file' ? { ...f, value: '' } : f)),
+      };
+    }
+    return body;
+  };
+  const strip = (items: TreeItem[]): TreeItem[] =>
+    items.map((item) =>
+      item.kind === 'folder'
+        ? { ...item, items: strip(item.items) }
+        : { ...item, body: stripBody(item) },
+    );
+  return { project: { ...project, items: strip(project.items) }, cleared };
+}
+
+/** Blanks every non-empty `src` (Postman file paths) anywhere in an unknown JSON value. */
+function stripSrc(value: unknown): { original: unknown; removed: boolean } {
+  let removed = false;
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (typeof v !== 'object' || v === null) return v;
+    return Object.fromEntries(
+      Object.entries(v).map(([k, inner]) => {
+        if (k === 'src' && inner !== '' && inner !== null && inner !== undefined) {
+          removed = true;
+          return [k, ''];
+        }
+        return [k, walk(inner)];
+      }),
+    );
+  };
+  const original = walk(value);
+  return { original, removed };
+}
+
+function parseFile(text: string): ParsedImport {
   let doc: unknown;
   try {
     doc = JSON.parse(text);
@@ -186,11 +277,13 @@ function redactVariables(variables: Variable[]): Variable[] {
 function redactItems(items: TreeItem[]): TreeItem[] {
   return items.map((item) => {
     if (item.kind === 'folder') return { ...item, items: redactItems(item.items) };
-    // A token that is just `{{var}}` is a reference, not a secret: keep it.
-    if (item.auth.type === 'bearer' && !ONLY_VARIABLE.test(item.auth.token.trim())) {
-      return { ...item, auth: { ...item.auth, token: '' } };
+    const auth: Record<string, unknown> = { ...item.auth };
+    for (const field of SECRET_AUTH_FIELDS[item.auth.type]) {
+      // A value that is just `{{var}}` is a reference, not a secret: keep it.
+      const value = auth[field];
+      if (typeof value === 'string' && !ONLY_VARIABLE.test(value.trim())) auth[field] = '';
     }
-    return item;
+    return { ...item, auth: auth as RequestDefinition['auth'] };
   });
 }
 

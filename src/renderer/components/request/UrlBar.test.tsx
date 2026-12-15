@@ -201,3 +201,35 @@ describe('UrlBar: send and cancel', () => {
     expect(view.hasFocus).toBe(true);
   });
 });
+
+describe('UrlBar: send menu', () => {
+  it('copies as cURL, or sends and copies', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    start();
+    fireEvent.click(screen.getByTestId('send-menu-button'));
+    // Bash quoting: the label says so on a Windows-first app.
+    expect(screen.getByTestId('copy-curl').textContent).toBe('Copy as cURL (bash)');
+    expect(screen.getByTestId('send-and-copy-curl').textContent).toBe(
+      'Send and copy as cURL (bash)',
+    );
+    fireEvent.click(screen.getByTestId('copy-curl'));
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("curl 'http://x'");
+    });
+    expect(api.http.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('send-menu-button'));
+    fireEvent.click(screen.getByTestId('send-and-copy-curl'));
+    await vi.waitFor(() => {
+      expect(api.http.send).toHaveBeenCalledOnce();
+    });
+    expect(api.http.curl).toHaveBeenCalledTimes(2);
+  });
+
+  it('closes the menu with Escape', () => {
+    start();
+    fireEvent.click(screen.getByTestId('send-menu-button'));
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+});

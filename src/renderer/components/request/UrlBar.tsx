@@ -6,7 +6,7 @@ import { METHOD_PATTERN } from '../../../shared/constants';
 import { STANDARD_METHODS, type RequestDefinition } from '../../../shared/models';
 import { buildUrl, mergeParams, splitUrl } from '../../../shared/url';
 import { useVariableExtension, useVariableScopes } from '../../hooks/useVariables';
-import { useTabs } from '../../stores/tabs-store';
+import { copyAsCurl, useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
 import { editorTheme } from '../editor/codemirror';
 import { Menu } from '../Menu';
@@ -31,6 +31,7 @@ export function UrlBar({ projectId, request, onChange }: UrlBarProps) {
   const { extension, onCreateEditor } = useVariableExtension(useVariableScopes(projectId));
   const viewRef = useRef<EditorView | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [sendMenu, setSendMenu] = useState<{ x: number; y: number } | null>(null);
   const [customMethod, setCustomMethod] = useState<string | null>(null);
 
   // Keep the typed text unless the model now means something different (e.g. a params edit).
@@ -142,14 +143,50 @@ export function UrlBar({ projectId, request, onChange }: UrlBarProps) {
           Cancel
         </button>
       ) : (
-        <button
-          className="send-button"
-          data-testid="send-button"
-          title="Send (Ctrl+Enter)"
-          onClick={() => void send(request.id)}
-        >
-          Send
-        </button>
+        <div className="send-split">
+          <button
+            className="send-button"
+            data-testid="send-button"
+            title="Send (Ctrl+Enter)"
+            onClick={() => void send(request.id)}
+          >
+            Send
+          </button>
+          <button
+            className="send-button send-more"
+            data-testid="send-menu-button"
+            aria-label="More send options"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setSendMenu({ x: rect.right - 220, y: rect.bottom + 4 });
+            }}
+          >
+            ▾
+          </button>
+        </div>
+      )}
+      {sendMenu && (
+        <Menu
+          label="Send options"
+          x={sendMenu.x}
+          y={sendMenu.y}
+          onClose={() => {
+            setSendMenu(null);
+          }}
+          items={[
+            {
+              label: 'Send and copy as cURL (bash)',
+              testId: 'send-and-copy-curl',
+              onSelect: () => void copyAsCurl(projectId, request.id, true),
+            },
+            {
+              label: 'Copy as cURL (bash)',
+              testId: 'copy-curl',
+              onSelect: () => void copyAsCurl(projectId, request.id),
+            },
+          ]}
+        />
       )}
       {menu && (
         <Menu

@@ -6,8 +6,8 @@ import {
   resetStores,
   type FakeApi,
 } from '../../../test/support/renderer';
-import type { ResponseResult } from '../../shared/models';
-import { useTabs } from './tabs-store';
+import type { RequestDefinition, ResponseResult } from '../../shared/models';
+import { copyAsCurl, useTabs } from './tabs-store';
 import { useUi } from './ui-store';
 import { useWorkspace } from './workspace-store';
 
@@ -291,5 +291,79 @@ describe('send and cancel', () => {
     await tabs().cancel('a');
     await tabs().cancel('b');
     expect(api.http.cancel).toHaveBeenCalledExactlyOnceWith('sid');
+  });
+});
+
+describe('OAuth tokens, history view and Copy as cURL', () => {
+  const auth = {
+    type: 'oauth2',
+    grantType: 'client_credentials',
+    accessTokenUrl: 'u',
+    authUrl: '',
+    clientId: 'c',
+    clientSecret: '',
+    scope: '',
+    redirectUri: '',
+    clientAuth: 'header',
+    accessToken: 'old',
+    refreshToken: 'rt',
+    expiresAt: 1,
+    headerPrefix: 'Bearer',
+  } as const;
+  const requestA = () =>
+    useWorkspace.getState().projects[0]?.items.find((i) => i.id === 'a') as RequestDefinition;
+
+  beforeEach(() => {
+    tabs().open('p1', 'a', true);
+  });
+
+  it('stores refreshed tokens on an OAuth 2.0 request only', async () => {
+    const tokens = { accessToken: 'new', refreshToken: 'rt2', expiresAt: 99 };
+    api.http.send.mockResolvedValue(okResponse({ tokens }));
+    await tabs().send('a');
+    expect(requestA().auth).toEqual({ type: 'none' });
+    useWorkspace.getState().updateRequest('p1', 'a', (r) => ({ ...r, auth }));
+    await tabs().send('a');
+    expect(requestA().auth).toEqual({ ...auth, ...tokens });
+  });
+
+  it('views a history entry until the next send', async () => {
+    const entry = {
+      id: 'h1',
+      timestamp: '2026-01-01T00:00:00.000Z',
+      method: 'GET',
+      url: '{{base}}/x',
+      ...okResponse(),
+    };
+    tabs().viewHistory('a', entry);
+    expect(tabs().viewing.a).toBe(entry);
+    tabs().viewHistory('a', null);
+    expect(tabs().viewing).toEqual({});
+    tabs().viewHistory('a', entry);
+    await tabs().send('a');
+    expect(tabs().viewing).toEqual({});
+  });
+
+  it('copies the request as curl to the clipboard, and can send afterwards', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    await copyAsCurl('p1', 'a');
+    expect(api.http.curl.mock.lastCall?.[0]).toMatchObject({
+      projectId: 'p1',
+      request: { id: 'a' },
+    });
+    expect(writeText).toHaveBeenCalledWith("curl 'http://x'");
+    expect(toasts()).toEqual(['success: Copied as cURL']);
+    expect(api.http.send).not.toHaveBeenCalled();
+    await copyAsCurl('p1', 'a', true);
+    expect(api.http.send).toHaveBeenCalledOnce();
+  });
+
+  it('reports a failed copy and ignores unknown requests', async () => {
+    api.http.curl.mockRejectedValue(new Error('Invalid URL: x'));
+    await copyAsCurl('p1', 'a');
+    expect(toasts()).toEqual(['error: Could not copy as cURL: Invalid URL: x']);
+    await copyAsCurl('p1', 'missing');
+    expect(api.http.curl).toHaveBeenCalledOnce();
   });
 });

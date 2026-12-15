@@ -62,4 +62,41 @@ describe('SettingsModal', () => {
       ]);
     });
   });
+
+  it('toggles history and cookies, clears history after confirming, and opens the cookies', async () => {
+    render(<SettingsModal />);
+    fireEvent.click(screen.getByTestId('setting-history'));
+    expect(api.settings.update).toHaveBeenLastCalledWith({ saveHistory: false });
+    fireEvent.click(screen.getByTestId('setting-cookies'));
+    expect(api.settings.update).toHaveBeenLastCalledWith({ cookiesEnabled: false });
+
+    fireEvent.click(screen.getByTestId('clear-history'));
+    useUi.getState().resolveConfirm(false);
+    await waitFor(() => {
+      expect(useUi.getState().confirmState).toBeNull();
+    });
+    expect(api.history.delete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('clear-history'));
+    await waitFor(() => {
+      expect(useUi.getState().confirmState).not.toBeNull();
+    });
+    useUi.getState().resolveConfirm(true);
+    await waitFor(() => {
+      expect(api.history.delete).toHaveBeenCalledWith(null);
+    });
+    expect(useUi.getState().toasts.at(-1)?.message).toBe('Response history cleared');
+
+    api.history.delete.mockRejectedValueOnce(new Error('busy'));
+    fireEvent.click(screen.getByTestId('clear-history'));
+    await waitFor(() => {
+      expect(useUi.getState().confirmState).not.toBeNull();
+    });
+    useUi.getState().resolveConfirm(true);
+    await waitFor(() => {
+      expect(useUi.getState().toasts.at(-1)?.message).toBe('Could not clear history: busy');
+    });
+
+    fireEvent.click(screen.getByTestId('manage-cookies'));
+    expect(useUi.getState().modal).toEqual({ kind: 'cookies' });
+  });
 });

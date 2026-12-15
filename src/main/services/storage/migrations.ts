@@ -7,7 +7,7 @@
  */
 export const CURRENT_SCHEMA_VERSION = 1;
 
-export type FileKind = 'project' | 'environments' | 'settings';
+export type FileKind = 'project' | 'environments' | 'settings' | 'history' | 'cookies';
 type MigrationStep = (doc: Record<string, unknown>, kind: FileKind) => Record<string, unknown>;
 
 export const MIGRATIONS: Record<number, MigrationStep> = {};

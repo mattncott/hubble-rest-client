@@ -27,12 +27,73 @@ export interface Variable {
   enabled: boolean;
 }
 
-export type Auth = { type: 'none' } | { type: 'bearer'; token: string; prefix?: string };
+export type OAuth2GrantType = 'client_credentials' | 'authorization_code';
+
+export interface OAuth2Auth {
+  type: 'oauth2';
+  grantType: OAuth2GrantType;
+  accessTokenUrl: string;
+  /** Authorization endpoint (authorization code only). */
+  authUrl: string;
+  clientId: string;
+  clientSecret: string;
+  scope: string;
+  redirectUri: string;
+  /** Send client credentials as HTTP Basic (`header`) or in the form body. */
+  clientAuth: 'header' | 'body';
+  accessToken: string;
+  refreshToken: string;
+  /** Epoch ms; null when unknown. */
+  expiresAt: number | null;
+  headerPrefix: string;
+}
+
+export type Auth =
+  | { type: 'none' }
+  | { type: 'bearer'; token: string; prefix?: string }
+  | { type: 'basic'; username: string; password: string }
+  | { type: 'apikey'; key: string; value: string; addTo: 'header' | 'query' }
+  | OAuth2Auth;
+
+/** Auth fields that hold credentials: sealed at rest and redacted on export. */
+export const SECRET_AUTH_FIELDS: Record<Auth['type'], readonly string[]> = {
+  none: [],
+  bearer: ['token'],
+  basic: ['password'],
+  apikey: ['value'],
+  oauth2: ['clientSecret', 'accessToken', 'refreshToken'],
+};
+
+export const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:53682/callback';
+
+export type OAuthTokens = Pick<OAuth2Auth, 'accessToken' | 'refreshToken' | 'expiresAt'>;
+
+export type RawLanguage = 'text' | 'xml' | 'html' | 'javascript';
+
+export const RAW_CONTENT_TYPES: Record<RawLanguage, string> = {
+  text: 'text/plain',
+  xml: 'application/xml',
+  html: 'text/html',
+  javascript: 'application/javascript',
+};
+
+export interface MultipartField {
+  key: string;
+  enabled: boolean;
+  description?: string;
+  kind: 'text' | 'file';
+  /** Text value, or an absolute file path for `file` fields. */
+  value: string;
+}
 
 export type Body =
   | { type: 'none' }
   | { type: 'json'; text: string }
   | { type: 'form-urlencoded'; fields: KeyValue[] }
+  | { type: 'raw'; language: RawLanguage; text: string }
+  | { type: 'graphql'; query: string; variables: string }
+  | { type: 'multipart'; fields: MultipartField[] }
+  | { type: 'binary'; filePath: string }
   | { type: 'unsupported'; original: unknown };
 
 export interface RequestDefinition {
@@ -91,6 +152,13 @@ export interface Settings {
   requestPaneRatio: number;
   /** False when the OS has no keyring and secrets are stored as plain text. */
   secretsEncrypted: boolean;
+  saveHistory: boolean;
+  cookiesEnabled: boolean;
+  /**
+   * Files the user picked in a native dialog. Owned by main: only these may be read for
+   * multipart and binary bodies, so the renderer cannot make main read arbitrary files.
+   */
+  pickedFiles: string[];
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -103,6 +171,9 @@ export const DEFAULT_SETTINGS: Settings = {
   sidebarWidth: 260,
   requestPaneRatio: 0.5,
   secretsEncrypted: true,
+  saveHistory: true,
+  cookiesEnabled: true,
+  pickedFiles: [],
 };
 
 /** Result of sending a request. Kept in memory only (never persisted). */
@@ -122,6 +193,39 @@ export interface ResponseResult {
   unresolved: string[];
   /** Network-level failure (DNS, refused, timeout, cancel). `status` is 0 when set. */
   error?: string;
+  /** OAuth 2.0 tokens refreshed before sending; the renderer stores them on the request. */
+  tokens?: OAuthTokens;
+}
+
+/** A stored past response (never the resolved URL, request headers or auth). */
+export interface HistoryEntry {
+  id: Id;
+  timestamp: string;
+  method: string;
+  /** The URL as typed, with `{{vars}}` unresolved. */
+  url: string;
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+  contentType: string;
+  bodyText: string;
+  bodyBase64?: string;
+  sizeBytes: number;
+  timeMs: number;
+  /** The stored body was cut at MAX_HISTORY_BODY_BYTES (or the response was truncated). */
+  truncated: boolean;
+  error?: string;
+}
+
+/** A cookie in the jar as shown in the cookies manager (values never leave main). */
+export interface CookieInfo {
+  domain: string;
+  path: string;
+  name: string;
+  /** ISO date, or null for a session cookie. */
+  expires: string | null;
+  secure: boolean;
+  httpOnly: boolean;
 }
 
 /** `.hubble.json` export file (data-model.md §4). */

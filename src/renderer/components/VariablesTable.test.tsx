@@ -49,4 +49,14 @@ describe('VariablesTable', () => {
     fireEvent.click(screen.getByTestId('vars-row-0-delete'));
     expect(last()).toEqual([rows[1]]);
   });
+
+  it('reorders with the keyboard and masks every secret again', () => {
+    const last = setup();
+    fireEvent.click(screen.getByTestId('vars-row-1-reveal'));
+    expect(screen.getByTestId('vars-row-1-value')).toHaveProperty('type', 'text');
+    fireEvent.keyDown(screen.getByTestId('vars-row-1-key'), { key: 'ArrowUp', altKey: true });
+    expect(last()?.map((v) => v.key)).toEqual(['token', 'host']);
+    expect(screen.getByTestId('vars-row-1-value')).toHaveProperty('type', 'password');
+    expect(screen.getByTestId('vars-row-0-drag')).toHaveProperty('draggable', true);
+  });
 });

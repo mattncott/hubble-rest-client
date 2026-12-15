@@ -5,6 +5,7 @@ import { ActivityBar } from './components/ActivityBar';
 import { newRequest } from './components/explorer/actions';
 import { Explorer } from './components/explorer/Explorer';
 import { ConfirmDialog } from './components/modals/ConfirmDialog';
+import { CookiesModal } from './components/modals/CookiesModal';
 import { EnvironmentManager } from './components/modals/EnvironmentManager';
 import { ExportDialog } from './components/modals/ExportDialog';
 import { ImportDialog } from './components/modals/ImportDialog';
@@ -161,6 +162,7 @@ export function App() {
       {modal?.kind === 'import' && <ImportDialog />}
       {modal?.kind === 'export' && <ExportDialog projectId={modal.projectId} />}
       {modal?.kind === 'quick-search' && <QuickSearch />}
+      {modal?.kind === 'cookies' && <CookiesModal />}
       <ConfirmDialog />
       <Toasts />
     </div>

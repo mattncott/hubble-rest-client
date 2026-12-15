@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeProject, makeRequest } from '../../test/support/builders';
 import { FakeCipher, FakeUpdater, RecordingTelemetry } from '../../test/support/fakes';
 import { InMemoryStorage } from '../../test/support/in-memory-storage';
-import { compose } from './composition-root';
+import { compose, openHttpUrl } from './composition-root';
 import { FileDialogs } from './services/file-dialogs';
 import { JsonFileStorage } from './services/storage/json-file-storage';
 
@@ -15,8 +15,15 @@ const fakeUpdater = vi.hoisted(() => ({
   on: () => undefined,
 }));
 
+const opened = vi.hoisted((): string[] => []);
 vi.mock('electron', () => ({
   app: { getVersion: () => '7.7.7', isPackaged: false },
+  shell: {
+    openExternal: (url: string) => {
+      opened.push(url);
+      return Promise.resolve();
+    },
+  },
   safeStorage: {},
   BrowserWindow: {},
   dialog: {},
@@ -75,5 +82,15 @@ describe('compose', () => {
     expect(JSON.parse((await services.io.exportHubble(null, false)).content)).toMatchObject({
       appVersion: '1.0.0',
     });
+  });
+});
+
+describe('openHttpUrl', () => {
+  it('opens only http and https URLs in the system browser', async () => {
+    await openHttpUrl('https://id.test/login');
+    expect(opened).toEqual(['https://id.test/login']);
+    await expect(openHttpUrl('file:///etc/passwd')).rejects.toThrow('Refusing to open a file: URL');
+    await expect(openHttpUrl('javascript:alert(1)')).rejects.toThrow('Refusing');
+    expect(opened).toHaveLength(1);
   });
 });

@@ -30,6 +30,18 @@ describe('Modal', () => {
     expect(document.querySelector('footer')).toBeNull();
   });
 
+  it('skips disabled controls, so Escape still reaches the dialog', () => {
+    const onClose = vi.fn();
+    render(
+      <Modal title="T" onClose={onClose} testId="m" footer={<button disabled>Clear all</button>}>
+        <p>Loading…</p>
+      </Modal>,
+    );
+    expect(document.activeElement).toBe(screen.getByTestId('m'));
+    fireEvent.keyDown(screen.getByTestId('m'), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('closes on Escape, the close button and a backdrop click, but not a click inside', () => {
     const onClose = vi.fn();
     render(

@@ -1,15 +1,26 @@
+import { MAX_HISTORY_ENTRIES } from '../../src/shared/constants';
+import { findRequest } from '../../src/shared/tree';
 import {
   DEFAULT_SETTINGS,
   type Environment,
+  type HistoryEntry,
   type Id,
   type Project,
   type Settings,
 } from '../../src/shared/models';
-import { environmentSchema, projectSchema, settingsSchema } from '../../src/shared/schemas';
+import {
+  environmentSchema,
+  historyEntrySchema,
+  projectSchema,
+  settingsSchema,
+} from '../../src/shared/schemas';
 import type {
+  CookieRepository,
   EnvironmentRepository,
+  HistoryRepository,
   SettingsRepository,
   StorageProvider,
+  StoredCookie,
   WorkspaceRepository,
 } from '../../src/main/services/storage/types';
 
@@ -18,15 +29,25 @@ import type {
  * so callers cannot change stored data by mutating what they read.
  */
 export class InMemoryStorage
-  implements StorageProvider, WorkspaceRepository, EnvironmentRepository, SettingsRepository
+  implements
+    StorageProvider,
+    WorkspaceRepository,
+    EnvironmentRepository,
+    SettingsRepository,
+    HistoryRepository,
+    CookieRepository
 {
   readonly workspace: WorkspaceRepository = this;
   readonly environments: EnvironmentRepository = this;
   readonly settings: SettingsRepository = this;
+  readonly history: HistoryRepository = this;
+  readonly cookies: CookieRepository = this;
 
   private readonly projects = new Map<Id, Project>();
   private envs: Environment[] = [];
   private stored: Settings = DEFAULT_SETTINGS;
+  private readonly entries = new Map<Id, HistoryEntry[]>();
+  private jar: StoredCookie[] = [];
 
   listProjects(): Promise<Project[]> {
     const all = [...this.projects.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -45,6 +66,13 @@ export class InMemoryStorage
       const valid = projectSchema.parse(project);
       this.projects.set(valid.id, structuredClone(valid));
     });
+  }
+
+  hasRequest(projectId: Id, requestId: Id): Promise<boolean> {
+    const project = this.projects.get(projectId);
+    return Promise.resolve(
+      project !== undefined && findRequest(project.items, requestId) !== undefined,
+    );
   }
 
   deleteProject(id: Id): Promise<void> {
@@ -78,6 +106,38 @@ export class InMemoryStorage
       this.stored = settingsSchema.parse({ ...this.stored, ...patch });
       return structuredClone(this.stored);
     });
+  }
+
+  listHistory(requestId: Id): Promise<HistoryEntry[]> {
+    return Promise.resolve(structuredClone(this.entries.get(requestId) ?? []));
+  }
+
+  addHistory(requestId: Id, entry: HistoryEntry): Promise<void> {
+    return this.run(() => {
+      const valid = structuredClone(historyEntrySchema.parse(entry));
+      const list = [valid, ...(this.entries.get(requestId) ?? [])];
+      this.entries.set(requestId, list.slice(0, MAX_HISTORY_ENTRIES));
+    });
+  }
+
+  deleteHistory(requestIds: Id[] | null): Promise<void> {
+    if (requestIds === null) this.entries.clear();
+    else for (const id of requestIds) this.entries.delete(id);
+    return Promise.resolve();
+  }
+
+  loadCookies(): Promise<StoredCookie[]> {
+    return Promise.resolve(structuredClone(this.jar));
+  }
+
+  discardCookies(): Promise<void> {
+    this.jar = [];
+    return Promise.resolve();
+  }
+
+  saveCookies(cookies: StoredCookie[]): Promise<void> {
+    this.jar = structuredClone(cookies);
+    return Promise.resolve();
   }
 
   /** Turns a synchronous validation error into a rejection, like an async implementation. */

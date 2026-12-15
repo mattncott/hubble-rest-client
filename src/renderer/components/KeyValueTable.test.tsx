@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { KeyValue } from '../../shared/models';
@@ -74,5 +74,59 @@ describe('KeyValueTable', () => {
     expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'x');
     expect(screen.getByTestId('kv-row-1-key')).toHaveProperty('value', 'y');
     expect(screen.getByTestId('kv-row-2-key')).toHaveProperty('value', '');
+  });
+});
+
+describe('KeyValueTable reordering', () => {
+  const three: KeyValue[] = [
+    { key: 'a', value: '1', enabled: true },
+    { key: 'b', value: '2', enabled: true },
+    { key: 'c', value: '3', enabled: true },
+  ];
+  const dataTransfer = () => ({ setData: vi.fn(), effectAllowed: '' });
+
+  it('drags a row by its handle onto another row', () => {
+    const { last } = setup(three);
+    expect(screen.queryByTestId('kv-row-3-drag')).toBeNull(); // The blank row has no handle.
+    const dt = dataTransfer();
+    fireEvent.dragStart(screen.getByTestId('kv-row-0-drag'), { dataTransfer: dt });
+    // A private type, so the index is never dropped into a text field as text.
+    expect(dt.setData).toHaveBeenCalledExactlyOnceWith('application/x-hubble-row', '0');
+    const target = screen.getByTestId('kv-row-2-key').closest('tr') as HTMLElement;
+    fireEvent.dragOver(target);
+    fireEvent.drop(target);
+    expect(last()?.map((r) => r.key)).toEqual(['b', 'c', 'a']);
+  });
+
+  it('ignores drops without a drag, and onto the blank row', () => {
+    const { onChange } = setup(three);
+    const blank = screen.getByTestId('kv-row-3-key').closest('tr') as HTMLElement;
+    fireEvent.drop(blank);
+    fireEvent.dragStart(screen.getByTestId('kv-row-0-drag'), { dataTransfer: dataTransfer() });
+    fireEvent.dragOver(blank);
+    fireEvent.drop(blank);
+    fireEvent.dragEnd(screen.getByTestId('kv-row-0-drag'));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('moves the focused row with Alt+ArrowUp/Down, and focus follows it', async () => {
+    function Stateful() {
+      const [state, setState] = useState(three);
+      return <KeyValueTable rows={state} onChange={setState} testId="kv" />;
+    }
+    render(<Stateful />);
+    const key = screen.getByTestId('kv-row-0-key');
+    key.focus();
+    fireEvent.keyDown(key, { key: 'ArrowDown', altKey: true });
+    expect(screen.getByTestId('kv-row-1-key')).toHaveProperty('value', 'a');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('kv-row-1-key'));
+    });
+    fireEvent.keyDown(screen.getByTestId('kv-row-1-key'), { key: 'ArrowUp', altKey: true });
+    expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'a');
+    // No move past the ends, and plain arrows do nothing.
+    fireEvent.keyDown(screen.getByTestId('kv-row-0-key'), { key: 'ArrowUp', altKey: true });
+    fireEvent.keyDown(screen.getByTestId('kv-row-0-key'), { key: 'ArrowDown' });
+    expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'a');
   });
 });

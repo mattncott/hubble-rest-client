@@ -2,7 +2,7 @@
  * The real `compose()` output called through the registered IPC handlers (testing.md §3),
  * plus the check that every contract channel has a preload wrapper and a main handler (§4).
  */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -10,15 +10,24 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { compose } from '../../src/main/composition-root';
 import { registerIpc } from '../../src/main/ipc';
 import { CHANNELS, type Channel, type HubbleApi } from '../../src/shared/ipc-contract';
+import type {
+  CookieInfo,
+  OAuth2Auth,
+  OAuthTokens,
+  RequestDefinition,
+  ResponseResult,
+  Settings,
+} from '../../src/shared/models';
 import {
   environmentSchema,
+  historyEntrySchema,
   ipcArgSchemas,
   projectSchema,
   settingsSchema,
 } from '../../src/shared/schemas';
 import { makeEnvironment, makeProject, makeRequest } from '../support/builders';
 import { FakeCipher, FakeFileDialogs, FakeUpdater } from '../support/fakes';
-import { startTestServer, type TestServer } from '../support/test-server';
+import { startTestServer, type EchoBody, type TestServer } from '../support/test-server';
 
 /** Captures what the preload script registers, and every invoke it forwards. */
 const bridge = vi.hoisted(() => {
@@ -172,6 +181,162 @@ describe('IPC through compose()', () => {
     expect(await call('updates:getState')).toEqual({ state: 'dev' });
     expect(await call('updates:check')).toBeUndefined();
     expect(await call('updates:install')).toBeUndefined();
+  });
+
+  describe('phase 2 channels', () => {
+    const send = (request: RequestDefinition) =>
+      call('http:send', { sendId: 's', projectId: 'p', request }) as Promise<ResponseResult>;
+
+    it('files:pick allows exactly the picked file; settings:update cannot add paths', async () => {
+      const picked = join(dir, 'picked.bin');
+      const other = join(dir, 'other.bin');
+      await writeFile(picked, 'PICKED');
+      await writeFile(other, 'OTHER');
+      const binary = (filePath: string) =>
+        makeRequest({
+          method: 'PUT',
+          url: `${server.url}/echo`,
+          body: { type: 'binary', filePath },
+        });
+
+      expect((await send(binary(picked))).error).toContain('File not allowed');
+      files.answer = picked;
+      expect(await call('files:pick')).toBe(picked);
+      const echo = JSON.parse((await send(binary(picked))).bodyText) as EchoBody;
+      expect(echo.body).toBe('PICKED');
+
+      // Cancelling the dialog records nothing; a renderer patch of pickedFiles is dropped.
+      files.answer = null;
+      expect(await call('files:pick')).toBeNull();
+      const settings = (await call('settings:update', {
+        pickedFiles: [other],
+        secretsEncrypted: false,
+      })) as Settings;
+      expect(settings.pickedFiles).toEqual([picked]);
+      expect(settings.secretsEncrypted).toBe(true);
+      expect((await send(binary(other))).error).toContain(`File not allowed: ${other}`);
+    });
+
+    it('http:curl returns the resolved request as a curl command', async () => {
+      const curl = await call('http:curl', {
+        projectId: 'p',
+        request: makeRequest({
+          method: 'POST',
+          url: `${server.url}/echo`,
+          body: { type: 'json', text: "{'x'}" },
+        }),
+      });
+      expect(curl).toBe(
+        `curl --globoff \\\n  -X 'POST' \\\n  '${server.url}/echo' \\\n  -H 'Content-Type: application/json' \\\n  --data-raw '{'\\''x'\\''}'`,
+      );
+    });
+
+    it('history:list and history:delete', async () => {
+      const request = makeRequest({ url: `${server.url}/status/202` });
+      // History is kept for saved requests; history:list waits for the background write.
+      await call('workspace:save', makeProject({ id: 'p', items: [request] }));
+      await send(request);
+      const list = historyEntrySchema.array().parse(await call('history:list', request.id));
+      expect(list.map((e) => e.status)).toEqual([202]);
+      expect(await call('history:delete', null)).toBeUndefined();
+      expect(await call('history:list', request.id)).toEqual([]);
+    });
+
+    it('cookies:list never returns values; cookies:delete and cookies:clear', async () => {
+      const set = (c: string) =>
+        send(makeRequest({ url: `${server.url}/set-cookie?c=${encodeURIComponent(c)}` }));
+      await set('a=VALUE-A; Path=/');
+      await set('b=VALUE-B; Path=/');
+      const list = (await call('cookies:list')) as CookieInfo[];
+      expect(list.map((c) => c.name).sort()).toEqual(['a', 'b']);
+      expect(JSON.stringify(list)).not.toContain('VALUE');
+
+      await call('cookies:delete', { domain: '127.0.0.1', path: '/', name: 'a' });
+      expect(((await call('cookies:list')) as CookieInfo[]).map((c) => c.name)).toEqual(['b']);
+      await call('cookies:clear');
+      expect(await call('cookies:list')).toEqual([]);
+    });
+
+    it('oauth:getToken resolves variables and runs the flow; refuses other auth types', async () => {
+      const env = makeEnvironment({
+        variables: [{ key: 'idp', value: server.url, secret: false, enabled: true }],
+      });
+      await call('env:save', env);
+      await call('settings:update', { activeEnvironmentId: env.id });
+      const auth: OAuth2Auth = {
+        type: 'oauth2',
+        grantType: 'client_credentials',
+        accessTokenUrl: '{{idp}}/oauth/token',
+        authUrl: '',
+        clientId: 'cid',
+        clientSecret: 'csecret',
+        scope: '',
+        redirectUri: '',
+        clientAuth: 'body',
+        accessToken: '',
+        refreshToken: '',
+        expiresAt: null,
+        headerPrefix: 'Bearer',
+      };
+      const tokens = (await call('oauth:getToken', {
+        projectId: 'p',
+        request: makeRequest({ auth }),
+      })) as OAuthTokens;
+      expect(tokens.accessToken).toMatch(/^at-/);
+      await expect(
+        call('oauth:getToken', { projectId: 'p', request: makeRequest() }),
+      ).rejects.toThrow('The request does not use OAuth 2.0');
+      expect(await call('oauth:cancel', 'r1')).toBeUndefined();
+    });
+
+    it.each([
+      ['http:curl', [{ projectId: 'p', request: { ...makeRequest(), method: 'GET POST' } }]],
+      [
+        'http:send',
+        [
+          {
+            sendId: 's',
+            projectId: 'p',
+            request: makeRequest({ body: { type: 'raw', language: 'sql', text: '' } } as never),
+          },
+        ],
+      ],
+      [
+        'http:send',
+        [
+          {
+            sendId: 's',
+            projectId: 'p',
+            request: makeRequest({
+              auth: { type: 'apikey', key: 'k', value: 'v', addTo: 'cookie' },
+            } as never),
+          },
+        ],
+      ],
+      [
+        'http:send',
+        [
+          {
+            sendId: 's',
+            projectId: 'p',
+            request: makeRequest({ body: { type: 'binary', filePath: 'x'.repeat(5000) } }),
+          },
+        ],
+      ],
+      ['oauth:getToken', [{ projectId: '../p', request: makeRequest() }]],
+      ['oauth:cancel', []],
+      ['oauth:cancel', ['../r1']],
+      ['oauth:cancel', ['r1', 'extra']],
+      ['files:pick', ['C:\\Windows\\win.ini']],
+      ['history:list', ['../../settings']],
+      ['history:delete', [['ok', 'bad id']]],
+      ['history:delete', [undefined]],
+      ['cookies:delete', [{ domain: 'a.test', path: '/' }]],
+      ['cookies:list', [1]],
+      ['cookies:clear', [true]],
+    ] as const)('rejects invalid %s payloads (%#)', async (channel, args) => {
+      await expect(call(channel, ...args)).rejects.toThrow(`Invalid arguments for ${channel}`);
+    });
   });
 
   it.each([

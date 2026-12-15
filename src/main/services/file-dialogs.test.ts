@@ -94,3 +94,14 @@ describe('FileDialogs.saveToFolder', () => {
     expect(await readdir(dir)).toEqual([]);
   });
 });
+
+describe('FileDialogs.openFile', () => {
+  it('returns the picked file, or null when cancelled', async () => {
+    electron.openAnswer = { canceled: false, filePaths: ['/a/b.bin'] };
+    expect(await new FileDialogs().openFile()).toBe('/a/b.bin');
+    electron.focused = { id: 1 };
+    electron.openAnswer = { canceled: true, filePaths: [] };
+    expect(await new FileDialogs().openFile()).toBeNull();
+    expect(electron.calls[1]?.[0]).toEqual({ id: 1 });
+  });
+});

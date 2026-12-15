@@ -6,7 +6,7 @@ import {
   makeRequest,
   variable,
 } from '../../../../test/support/builders';
-import type { Folder, RequestDefinition } from '../../../shared/models';
+import { DEFAULT_REDIRECT_URI, type Folder, type RequestDefinition } from '../../../shared/models';
 import {
   exportCollection,
   exportEnvironment,
@@ -194,18 +194,25 @@ describe('import: bodies', () => {
     expect(request.body).toEqual({ type: 'json', text: '{}' });
   });
 
-  it('raw with another language → unsupported, original kept, with a warning', () => {
-    const original = { mode: 'raw', raw: '<a/>', options: { raw: { language: 'xml' } } };
-    const { request, warnings } = body(original);
-    expect(request.body).toEqual({ type: 'unsupported', original });
-    expect(warnings).toEqual({ 'Unsupported body type (raw)': ['R'] });
+  it.each(['xml', 'html', 'javascript', 'text'])('raw with language %s → raw', (language) => {
+    const { request, warnings } = body({
+      mode: 'raw',
+      raw: '<a/>',
+      options: { raw: { language } },
+    });
+    expect(request.body).toEqual({ type: 'raw', language, text: '<a/>' });
+    expect(warnings).toEqual({});
   });
 
-  it('raw with no language and a disabled JSON header → unsupported', () => {
-    const { request } = body({ mode: 'raw', raw: '{}' }, [
-      { key: 'Content-Type', value: 'application/json', disabled: true },
-    ]);
-    expect(request.body.type).toBe('unsupported');
+  it('raw with no or an unknown language and no JSON header → raw text', () => {
+    expect(
+      body({ mode: 'raw', raw: '{}' }, [
+        { key: 'Content-Type', value: 'application/json', disabled: true },
+      ]).request.body,
+    ).toEqual({ type: 'raw', language: 'text', text: '{}' });
+    expect(
+      body({ mode: 'raw', raw: 'x', options: { raw: { language: 'cobol' } } }).request.body,
+    ).toEqual({ type: 'raw', language: 'text', text: 'x' });
   });
 
   it('urlencoded → form-urlencoded', () => {
@@ -225,11 +232,42 @@ describe('import: bodies', () => {
     });
   });
 
-  it.each(['formdata', 'file', 'graphql'])('%s → unsupported with a warning', (mode) => {
-    const original = { mode, [mode]: {} };
-    const { request, warnings } = body(original);
-    expect(request.body).toEqual({ type: 'unsupported', original });
-    expect(warnings).toEqual({ [`Unsupported body type (${mode})`]: ['R'] });
+  it('graphql → graphql', () => {
+    expect(
+      body({ mode: 'graphql', graphql: { query: '{ a }', variables: '{"x":1}' } }).request.body,
+    ).toEqual({ type: 'graphql', query: '{ a }', variables: '{"x":1}' });
+    expect(body({ mode: 'graphql' }).request.body).toEqual({
+      type: 'graphql',
+      query: '',
+      variables: '',
+    });
+  });
+
+  it('formdata → multipart, keeping file sources for the import service to clear', () => {
+    const { request } = body({
+      mode: 'formdata',
+      formdata: [
+        { key: 't', value: 'v', type: 'text', description: 'd' },
+        { key: 'f', src: ['/home/me/a.png', '/b'], type: 'file', disabled: true },
+        { key: 'g', src: '/c', type: 'file' },
+        'junk',
+      ],
+    });
+    expect(request.body).toEqual({
+      type: 'multipart',
+      fields: [
+        { key: 't', value: 'v', kind: 'text', enabled: true, description: 'd' },
+        { key: 'f', value: '/home/me/a.png', kind: 'file', enabled: false },
+        { key: 'g', value: '/c', kind: 'file', enabled: true },
+      ],
+    });
+  });
+
+  it('file → binary', () => {
+    expect(body({ mode: 'file', file: { src: '/x.bin' } }).request.body).toEqual({
+      type: 'binary',
+      filePath: '/x.bin',
+    });
   });
 
   it('an unknown mode is named in the warning', () => {
@@ -296,18 +334,138 @@ describe('import: auth', () => {
     expect((project.items[0] as Folder).items[0]).toMatchObject({ auth: { type: 'none' } });
   });
 
-  it('other auth types → none plus a warning naming where they were', () => {
+  it('basic and apikey, in v2.1 and v2.0 forms', () => {
+    expect(
+      importOne({
+        url: 'x',
+        auth: {
+          type: 'basic',
+          basic: [
+            { key: 'username', value: 'u' },
+            { key: 'password', value: 'p' },
+          ],
+        },
+      }).request.auth,
+    ).toEqual({ type: 'basic', username: 'u', password: 'p' });
+    expect(
+      importOne({ url: 'x', auth: { type: 'basic', basic: { username: 'u0' } } }).request.auth,
+    ).toEqual({ type: 'basic', username: 'u0', password: '' });
+    expect(
+      importOne({
+        url: 'x',
+        auth: {
+          type: 'apikey',
+          apikey: [
+            { key: 'key', value: 'X-Key' },
+            { key: 'value', value: 'k' },
+            { key: 'in', value: 'query' },
+          ],
+        },
+      }).request.auth,
+    ).toEqual({ type: 'apikey', key: 'X-Key', value: 'k', addTo: 'query' });
+    expect(importOne({ url: 'x', auth: { type: 'apikey' } }).request.auth).toMatchObject({
+      addTo: 'header',
+    });
+  });
+
+  it('oauth2 client credentials and authorization code, without tokens', () => {
+    const oauth = (entries: Record<string, unknown>) =>
+      importOne({
+        url: 'x',
+        auth: {
+          type: 'oauth2',
+          oauth2: Object.entries(entries).map(([key, value]) => ({ key, value })),
+        },
+      }).request.auth;
+    expect(
+      oauth({
+        grant_type: 'client_credentials',
+        accessTokenUrl: 'https://id/token',
+        clientId: 'c',
+        clientSecret: 's',
+        scope: 'a b',
+        client_authentication: 'body',
+        accessToken: 'never-imported',
+        headerPrefix: 'Token',
+      }),
+    ).toEqual({
+      type: 'oauth2',
+      grantType: 'client_credentials',
+      accessTokenUrl: 'https://id/token',
+      authUrl: '',
+      clientId: 'c',
+      clientSecret: 's',
+      scope: 'a b',
+      redirectUri: 'http://127.0.0.1:53682/callback',
+      clientAuth: 'body',
+      accessToken: '',
+      refreshToken: '',
+      expiresAt: null,
+      headerPrefix: 'Token',
+    });
+    expect(
+      oauth({ grant_type: 'authorization_code_with_pkce', redirect_uri: 'http://127.0.0.1:1/cb' }),
+    ).toMatchObject({
+      grantType: 'authorization_code',
+      redirectUri: 'http://127.0.0.1:1/cb',
+      clientAuth: 'header',
+      headerPrefix: 'Bearer',
+    });
+    expect(oauth({})).toMatchObject({ grantType: 'authorization_code' });
+  });
+
+  it('replaces a non-loopback redirect URI and warns about a token not sent in the header', () => {
+    const oauth2 = (entries: Record<string, string>) => ({
+      type: 'oauth2',
+      oauth2: Object.entries(entries).map(([key, value]) => ({ key, value })),
+    });
     const { project, warnings } = importCollection(
       collection([
-        req({ url: 'x', auth: { type: 'basic', basic: [] } }, { name: 'Basic one' }),
-        { name: 'Keys', auth: { type: 'apikey' }, item: [req({ url: 'y' }, { name: 'In keys' })] },
+        req(
+          { url: 'x', auth: oauth2({ redirect_uri: 'https://evil.test/cb' }) },
+          { name: 'Remote' },
+        ),
+        req({ url: 'y', auth: oauth2({ addTokenTo: 'queryParams' }) }, { name: 'Query' }),
+        req(
+          {
+            url: 'z',
+            auth: oauth2({ redirect_uri: 'http://localhost:9/cb', addTokenTo: 'header' }),
+          },
+          { name: 'Fine' },
+        ),
+      ]),
+    );
+    expect(project.items.map((i) => (i.kind === 'request' ? i.auth : null))).toMatchObject([
+      { redirectUri: DEFAULT_REDIRECT_URI },
+      { redirectUri: DEFAULT_REDIRECT_URI },
+      { redirectUri: 'http://localhost:9/cb' },
+    ]);
+    expect(warnings).toEqual({
+      [`OAuth 2.0 redirect URI replaced with ${DEFAULT_REDIRECT_URI}`]: ['Remote'],
+      'OAuth 2.0 token is sent in the Authorization header': ['Query'],
+    });
+  });
+
+  it('other auth types and deprecated grants → none plus a warning naming where they were', () => {
+    const { project, warnings } = importCollection(
+      collection([
+        req({ url: 'x', auth: { type: 'digest', digest: [] } }, { name: 'Digest one' }),
+        { name: 'Hawk', auth: { type: 'hawk' }, item: [req({ url: 'y' }, { name: 'In hawk' })] },
+        req(
+          {
+            url: 'z',
+            auth: { type: 'oauth2', oauth2: [{ key: 'grant_type', value: 'implicit' }] },
+          },
+          { name: 'Implicit' },
+        ),
       ]),
     );
     expect(project.items[0]).toMatchObject({ auth: { type: 'none' } });
     expect((project.items[1] as Folder).items[0]).toMatchObject({ auth: { type: 'none' } });
     expect(warnings).toEqual({
-      'Unsupported auth (basic)': ['Basic one'],
-      'Unsupported auth (apikey)': ['Keys'],
+      'Unsupported auth (digest)': ['Digest one'],
+      'Unsupported auth (hawk)': ['Hawk'],
+      'Unsupported auth (oauth2 implicit)': ['Implicit'],
     });
   });
 });
@@ -469,8 +627,78 @@ describe('export', () => {
     expect(
       bodyOf({ type: 'form-urlencoded', fields: [{ key: 'a', value: '1', enabled: true }] }),
     ).toEqual({ mode: 'urlencoded', urlencoded: [{ key: 'a', value: '1' }] });
-    const original = { mode: 'formdata', formdata: [{ key: 'f', type: 'file' }] };
+    expect(bodyOf({ type: 'raw', language: 'xml', text: '<a/>' })).toEqual({
+      mode: 'raw',
+      raw: '<a/>',
+      options: { raw: { language: 'xml' } },
+    });
+    expect(bodyOf({ type: 'graphql', query: 'q', variables: 'v' })).toEqual({
+      mode: 'graphql',
+      graphql: { query: 'q', variables: 'v' },
+    });
+    expect(
+      bodyOf({
+        type: 'multipart',
+        fields: [
+          { key: 't', value: 'v', kind: 'text', enabled: true, description: 'd' },
+          { key: 'f', value: '', kind: 'file', enabled: false },
+        ],
+      }),
+    ).toEqual({
+      mode: 'formdata',
+      formdata: [
+        { key: 't', type: 'text', value: 'v', description: 'd' },
+        { key: 'f', type: 'file', src: '', disabled: true },
+      ],
+    });
+    expect(bodyOf({ type: 'binary', filePath: '' })).toEqual({ mode: 'file', file: { src: '' } });
+    const original = { mode: 'weird' };
     expect(bodyOf({ type: 'unsupported', original })).toBe(original);
+  });
+
+  it('writes basic, apikey and oauth2 auth, without OAuth tokens', () => {
+    const authOf = (auth: RequestDefinition['auth']) =>
+      (
+        (exportCollection(makeProject({ items: [makeRequest({ auth })] })).item as Json[])[0]
+          ?.request as Json
+      ).auth as Json;
+    const params = (a: Json, type: string) =>
+      Object.fromEntries(
+        (a[type] as { key: string; value: string }[]).map((e) => [e.key, e.value]),
+      );
+    expect(params(authOf({ type: 'basic', username: 'u', password: 'p' }), 'basic')).toEqual({
+      username: 'u',
+      password: 'p',
+    });
+    expect(
+      params(authOf({ type: 'apikey', key: 'k', value: 'v', addTo: 'query' }), 'apikey'),
+    ).toEqual({ key: 'k', value: 'v', in: 'query' });
+    const oauth = {
+      type: 'oauth2',
+      grantType: 'authorization_code',
+      accessTokenUrl: 'https://id/token',
+      authUrl: 'https://id/auth',
+      clientId: 'c',
+      clientSecret: 's',
+      scope: 'a',
+      redirectUri: 'http://127.0.0.1:1/cb',
+      clientAuth: 'body',
+      accessToken: 'AT',
+      refreshToken: 'RT',
+      expiresAt: 5,
+      headerPrefix: 'Bearer',
+    } as const;
+    const exported = params(authOf(oauth), 'oauth2');
+    expect(exported).toMatchObject({
+      grant_type: 'authorization_code_with_pkce',
+      challengeAlgorithm: 'S256',
+      redirect_uri: 'http://127.0.0.1:1/cb',
+      client_authentication: 'body',
+    });
+    expect(JSON.stringify(exported)).not.toMatch(/AT|RT/);
+    expect(params(authOf({ ...oauth, grantType: 'client_credentials' }), 'oauth2').grant_type).toBe(
+      'client_credentials',
+    );
   });
 
   it('splits URLs without a scheme or path', () => {
@@ -521,7 +749,27 @@ describe('export', () => {
         [
           {
             name: 'F',
-            item: [req({ method: 'POST', url: 'http://x/?a=1', body: { mode: 'graphql' } })],
+            item: [
+              req({ method: 'POST', url: 'http://x/?a=1', body: { mode: 'graphql' } }),
+              req({
+                method: 'POST',
+                url: 'http://x/',
+                body: { mode: 'raw', raw: '<a/>', options: { raw: { language: 'xml' } } },
+                auth: { type: 'basic', basic: { username: 'u', password: 'p' } },
+              }),
+              req({
+                method: 'POST',
+                url: 'http://x/',
+                body: { mode: 'formdata', formdata: [{ key: 'a', value: '1' }] },
+                auth: { type: 'apikey', apikey: { key: 'k', value: 'v' } },
+              }),
+              req({
+                method: 'PUT',
+                url: 'http://x/',
+                body: { mode: 'file', file: {} },
+                auth: { type: 'oauth2', oauth2: { grant_type: 'client_credentials' } },
+              }),
+            ],
           },
         ],
         {

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { Id, OpenTab, Project, ResponseResult } from '../../shared/models';
+import type { HistoryEntry, Id, OpenTab, Project, ResponseResult } from '../../shared/models';
 import { findRequest, newId } from '../../shared/tree';
 import { api, errorText } from '../api';
 import { useUi } from './ui-store';
@@ -17,6 +17,10 @@ interface TabsState {
   responses: Record<Id, ResponseResult>;
   /** In-flight send id per request. */
   sending: Record<Id, string>;
+  /** A past response being viewed instead of the latest one. */
+  viewing: Record<Id, HistoryEntry>;
+  /** Requests with an OAuth token flow in progress (survives switching tabs). */
+  authorizing: Record<Id, true>;
 
   restore: (openTabs: OpenTab[], activeId: Id | null) => void;
   open: (projectId: Id, requestId: Id, pinned: boolean) => void;
@@ -28,6 +32,9 @@ interface TabsState {
   sync: (projects: Project[]) => void;
   send: (requestId: Id) => Promise<void>;
   cancel: (requestId: Id) => Promise<void>;
+  /** Shows a history entry for the request, or the latest response again when null. */
+  viewHistory: (requestId: Id, entry: HistoryEntry | null) => void;
+  setAuthorizing: (requestId: Id, on: boolean) => void;
 }
 
 function without<T>(record: Record<Id, T>, key: Id): Record<Id, T> {
@@ -89,6 +96,8 @@ export const useTabs = create<TabsState>()((set, get) => {
     activeId: null,
     responses: {},
     sending: {},
+    viewing: {},
+    authorizing: {},
 
     restore(openTabs, activeId) {
       const tabs = openTabs.map((t) => ({ ...t, preview: false }));
@@ -178,7 +187,10 @@ export const useTabs = create<TabsState>()((set, get) => {
       if (!request) return;
 
       const sendId = newId();
-      set((s) => ({ sending: { ...s.sending, [requestId]: sendId } }));
+      set((s) => ({
+        sending: { ...s.sending, [requestId]: sendId },
+        viewing: without(s.viewing, requestId),
+      }));
       try {
         // The engine reads project/environment variables from disk: write pending edits first.
         await workspace.flush();
@@ -186,6 +198,13 @@ export const useTabs = create<TabsState>()((set, get) => {
         if (get().sending[requestId] !== sendId) return;
         const response = await api().http.send({ sendId, projectId: tab.projectId, request });
         // A cancelled send is discarded: no response and no warning.
+        const { tokens } = response;
+        if (tokens) {
+          // Refreshed OAuth tokens are stored on the request even if the send was cancelled.
+          workspace.updateRequest(tab.projectId, requestId, (r) =>
+            r.auth.type === 'oauth2' ? { ...r, auth: { ...r.auth, ...tokens } } : r,
+          );
+        }
         if (get().sending[requestId] === sendId) {
           set((s) => ({ responses: { ...s.responses, [requestId]: response } }));
           if (response.unresolved.length > 0) {
@@ -215,8 +234,39 @@ export const useTabs = create<TabsState>()((set, get) => {
       }));
       await api().http.cancel(sendId);
     },
+
+    setAuthorizing(requestId, on) {
+      set((s) => ({
+        authorizing: on
+          ? { ...s.authorizing, [requestId]: true }
+          : without(s.authorizing, requestId),
+      }));
+    },
+
+    viewHistory(requestId, entry) {
+      set((s) => ({
+        viewing: entry ? { ...s.viewing, [requestId]: entry } : without(s.viewing, requestId),
+      }));
+    },
   };
 });
+
+/** Copies the request, resolved like a send, as a curl command; then sends it if asked. */
+export async function copyAsCurl(projectId: Id, requestId: Id, thenSend = false): Promise<void> {
+  const workspace = useWorkspace.getState();
+  const project = workspace.projects.find((p) => p.id === projectId);
+  const request = project && findRequest(project.items, requestId);
+  if (!request) return;
+  try {
+    await workspace.flush(); // Variables are read from disk, as for a send.
+    const command = await api().http.curl({ projectId, request });
+    await navigator.clipboard.writeText(command);
+    useUi.getState().toast('success', 'Copied as cURL');
+  } catch (err) {
+    useUi.getState().toast('error', `Could not copy as cURL: ${errorText(err)}`);
+  }
+  if (thenSend) await useTabs.getState().send(requestId);
+}
 
 /** Keep tabs in step with tree changes (deletes and cross-project moves). */
 useWorkspace.subscribe((state, prev) => {

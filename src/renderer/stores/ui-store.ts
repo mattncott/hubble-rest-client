@@ -16,7 +16,8 @@ export type ModalState =
   | { kind: 'environments'; projectId?: Id }
   | { kind: 'import' }
   | { kind: 'export'; projectId?: Id }
-  | { kind: 'quick-search' };
+  | { kind: 'quick-search' }
+  | { kind: 'cookies' };
 
 /** A selected explorer row: a project (`itemId` null) or an item inside it. */
 export interface Selection {

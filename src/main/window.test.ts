@@ -70,6 +70,11 @@ describe('createMainWindow', () => {
     });
   });
 
+  it('uses the app icon file for the window', () => {
+    createMainWindow(false);
+    expect(String(lastWindow().options.icon)).toMatch(/icon\.png/);
+  });
+
   it('shows the window once it is ready', () => {
     createMainWindow(false);
     const win = lastWindow();

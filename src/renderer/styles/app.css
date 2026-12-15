@@ -324,6 +324,24 @@ code,
   color: var(--text-muted);
 }
 
+.cookie-domain + .cookie-domain {
+  margin-top: 16px;
+}
+
+.cookie-domain h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.history-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-color: var(--accent);
+}
+
 .notice-error {
   border-color: var(--status-5xx);
   color: var(--text);
@@ -825,6 +843,21 @@ code,
   filter: brightness(1.1);
 }
 
+.send-split {
+  display: flex;
+}
+
+.send-split .send-button:first-child {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.send-button.send-more {
+  padding: 0 8px;
+  border-radius: 0 var(--radius) var(--radius) 0;
+  border-left: 1px solid color-mix(in srgb, var(--text-on-accent) 30%, transparent);
+  background: var(--accent-2);
+}
+
 .send-button.cancel {
   background: var(--bg-elevated);
   color: var(--text);
@@ -893,6 +926,32 @@ code,
   min-height: 0;
   background: var(--bg-input);
   overflow: hidden;
+}
+
+.graphql-editors {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.graphql-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.graphql-section + .graphql-section {
+  flex: 0.6;
+  border-top: 1px solid var(--border);
+}
+
+.section-label {
+  flex: none;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-faint);
 }
 
 .docs-editor {
@@ -971,6 +1030,52 @@ code,
 .kv-delete {
   width: 34px;
   text-align: center;
+}
+
+.kv-drag {
+  width: 20px;
+  text-align: center;
+}
+
+.drag-handle {
+  cursor: grab;
+  color: var(--text-faint);
+  font-size: 11px;
+  letter-spacing: -2px;
+  user-select: none;
+}
+
+tr:hover .drag-handle {
+  color: var(--text-muted);
+}
+
+.kv-file-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.kv-kind {
+  flex: none;
+  height: 24px;
+  margin-left: 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+}
+
+.kv-kind:hover {
+  border-color: var(--border-strong);
+}
+
+.file-pick {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 8px;
+  text-align: left;
 }
 
 .kv-secret {

@@ -47,6 +47,43 @@ export function createHandlers(s: Services): IpcHandlers {
     'http:saveBody': ({ base64, fileName }) =>
       s.files.saveFile({ fileName, content: Buffer.from(base64, 'base64') }),
 
+    'http:curl': (args) => s.http.curl(args),
+
+    'files:pick': async () => {
+      const path = await s.files.openFile();
+      if (path !== null) await s.http.allowFile(path);
+      return path;
+    },
+
+    'oauth:getToken': async (args) => {
+      const { auth } = (await s.http.resolve(args)).request;
+      if (auth.type !== 'oauth2') throw new Error('The request does not use OAuth 2.0');
+      return s.oauth.getToken(auth, args.request.id);
+    },
+    'oauth:cancel': (requestId) => {
+      s.oauth.cancel(requestId);
+      return undefined;
+    },
+
+    'history:list': async (requestId) => {
+      await s.http.historyWritten(); // Include the response of a send that just finished.
+      return s.storage.history.listHistory(requestId);
+    },
+    'history:delete': async (requestIds) => {
+      await s.storage.history.deleteHistory(requestIds);
+      return undefined;
+    },
+
+    'cookies:list': () => s.cookies.list(),
+    'cookies:delete': async ({ domain, path, name }) => {
+      await s.cookies.delete(domain, path, name);
+      return undefined;
+    },
+    'cookies:clear': async () => {
+      await s.cookies.clear();
+      return undefined;
+    },
+
     'io:inspect': (text) => s.io.inspect(text),
     'io:import': ({ text, onConflict }) => s.io.import(text, onConflict),
     'io:exportHubble': async ({ projectId, includeSecrets }) =>

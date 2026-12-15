@@ -53,6 +53,25 @@ export function installFakeApi() {
       send: vi.fn<HubbleApi['http']['send']>().mockResolvedValue(okResponse()),
       cancel: vi.fn<HubbleApi['http']['cancel']>().mockResolvedValue(undefined),
       saveBody: vi.fn<HubbleApi['http']['saveBody']>().mockResolvedValue(null),
+      curl: vi.fn<HubbleApi['http']['curl']>().mockResolvedValue("curl 'http://x'"),
+    },
+    files: {
+      pick: vi.fn<HubbleApi['files']['pick']>().mockResolvedValue(null),
+    },
+    oauth: {
+      getToken: vi
+        .fn<HubbleApi['oauth']['getToken']>()
+        .mockResolvedValue({ accessToken: 'at', refreshToken: '', expiresAt: null }),
+      cancel: vi.fn<HubbleApi['oauth']['cancel']>().mockResolvedValue(undefined),
+    },
+    history: {
+      list: vi.fn<HubbleApi['history']['list']>().mockResolvedValue([]),
+      delete: vi.fn<HubbleApi['history']['delete']>().mockResolvedValue(undefined),
+    },
+    cookies: {
+      list: vi.fn<HubbleApi['cookies']['list']>().mockResolvedValue([]),
+      delete: vi.fn<HubbleApi['cookies']['delete']>().mockResolvedValue(undefined),
+      clear: vi.fn<HubbleApi['cookies']['clear']>().mockResolvedValue(undefined),
     },
     io: {
       inspect: vi

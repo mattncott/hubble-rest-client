@@ -3,11 +3,12 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import CodeMirror from '@uiw/react-codemirror';
 import { useState } from 'react';
-import type { ResponseResult } from '../../../shared/models';
+import type { HistoryEntry, ResponseResult } from '../../../shared/models';
 import { api, errorText } from '../../api';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
 import { editorTheme, highlighting } from '../editor/codemirror';
+import { Menu, type MenuItem } from '../Menu';
 import { formatBytes, formatMs, isJsonType, prettyJson } from './format';
 import { StatusPill } from './StatusPill';
 
@@ -17,40 +18,73 @@ const readOnly = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
 const jsonViewer = [editorTheme, highlighting, json(), ...readOnly];
 const textViewer = [editorTheme, EditorView.lineWrapping, ...readOnly];
 
-/** Status row, then Preview / Headers / Raw for the active tab's last response. */
+const time = (iso: string): string => new Date(iso).toLocaleString();
+
+/**
+ * Status row, then Preview / Headers / Raw for the active tab's last response, or for a past
+ * response picked from History (with a banner saying so).
+ */
 export function ResponsePane() {
   const activeId = useTabs((s) => s.activeId);
-  const response = useTabs((s) => (s.activeId ? s.responses[s.activeId] : undefined));
+  const latest = useTabs((s) => (s.activeId ? s.responses[s.activeId] : undefined));
+  const viewing = useTabs((s) => (s.activeId ? s.viewing[s.activeId] : undefined));
   const sending = useTabs((s) => (s.activeId ? Boolean(s.sending[s.activeId]) : false));
+  const response: ResponseResult | undefined = viewing ? { ...viewing, unresolved: [] } : latest;
 
   return (
     <section className="pane response-pane" aria-label="Response" data-testid="response-pane">
       <div className="tab-strip tab-strip-blank" />
-      <div className="status-row" aria-live="polite" data-testid="response-status">
-        {sending ? (
-          <span className="chip">Sending…</span>
-        ) : response ? (
-          <>
-            <StatusPill
-              status={response.status}
-              statusText={response.statusText}
-              {...(response.error ? { error: response.error } : {})}
-            />
-            <span className="chip" data-testid="response-time">
-              {formatMs(response.timeMs)}
-            </span>
-            {!response.error && (
-              <span className="chip" data-testid="response-size">
-                {formatBytes(response.sizeBytes)}
+      <div className="status-row">
+        <div className="row-inline" aria-live="polite" data-testid="response-status">
+          {sending ? (
+            <span className="chip">Sending…</span>
+          ) : response ? (
+            <>
+              <StatusPill
+                status={response.status}
+                statusText={response.statusText}
+                {...(response.error ? { error: response.error } : {})}
+              />
+              <span className="chip" data-testid="response-time">
+                {formatMs(response.timeMs)}
               </span>
-            )}
-          </>
-        ) : (
-          <span className="muted">No response yet</span>
-        )}
+              {!response.error && (
+                <span className="chip" data-testid="response-size">
+                  {formatBytes(response.sizeBytes)}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="muted">No response yet</span>
+          )}
+        </div>
+        {activeId && !sending && <HistoryButton requestId={activeId} viewing={viewing} />}
       </div>
+      {viewing && activeId && !sending && (
+        <div className="notice history-banner" data-testid="history-banner">
+          <span>
+            Viewing history from {time(viewing.timestamp)}:{' '}
+            <span className="mono">
+              {viewing.method} {viewing.url}
+            </span>
+          </span>
+          <button
+            className="link-button"
+            data-testid="history-back"
+            onClick={() => {
+              useTabs.getState().viewHistory(activeId, null);
+            }}
+          >
+            Back to latest
+          </button>
+        </div>
+      )}
       {response && !sending ? (
-        <ResponseBody key={activeId} response={response} />
+        <ResponseBody
+          key={`${activeId ?? ''}:${viewing?.id ?? ''}`}
+          response={response}
+          stored={viewing !== undefined}
+        />
       ) : (
         <div className="empty-state">
           {sending ? (
@@ -66,7 +100,73 @@ export function ResponsePane() {
   );
 }
 
-function ResponseBody({ response }: { response: ResponseResult }) {
+/** Lists the request's saved responses (loaded when opened); picking one shows it. */
+function HistoryButton({
+  requestId,
+  viewing,
+}: {
+  requestId: string;
+  viewing: HistoryEntry | undefined;
+}) {
+  const [menu, setMenu] = useState<{ x: number; y: number; entries: HistoryEntry[] } | null>(null);
+  const open = async (rect: DOMRect): Promise<void> => {
+    try {
+      const entries = await api().history.list(requestId);
+      setMenu({ x: rect.right - 260, y: rect.bottom + 4, entries });
+    } catch (err) {
+      useUi.getState().toast('error', `Could not load history: ${errorText(err)}`);
+    }
+  };
+  const { viewHistory } = useTabs.getState();
+  const items: MenuItem[] = (menu?.entries ?? []).map((entry, i) => ({
+    label: `${time(entry.timestamp)} · ${entry.error ? 'Error' : String(entry.status)} · ${formatMs(entry.timeMs)}`,
+    testId: `history-entry-${String(i)}`,
+    onSelect: () => {
+      viewHistory(requestId, entry);
+    },
+  }));
+  if (items.length === 0) {
+    items.push({
+      label: 'No saved responses yet',
+      testId: 'history-empty',
+      onSelect: () => undefined,
+    });
+  }
+  if (viewing) {
+    items.unshift({
+      label: 'Latest response',
+      testId: 'history-latest',
+      onSelect: () => {
+        viewHistory(requestId, null);
+      },
+    });
+  }
+  return (
+    <>
+      <button
+        className="link-button push-right"
+        data-testid="response-history-button"
+        aria-haspopup="menu"
+        onClick={(e) => void open(e.currentTarget.getBoundingClientRect())}
+      >
+        History ▾
+      </button>
+      {menu && (
+        <Menu
+          label="Response history"
+          x={menu.x}
+          y={menu.y}
+          items={items}
+          onClose={() => {
+            setMenu(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function ResponseBody({ response, stored }: { response: ResponseResult; stored: boolean }) {
   const [tab, setTab] = useState<SubTab>('preview');
 
   if (response.error) {
@@ -98,7 +198,9 @@ function ResponseBody({ response }: { response: ResponseResult }) {
       </div>
       {response.truncated && (
         <div className="notice" data-testid="response-truncated">
-          The body is larger than 50 MB and was truncated for display.
+          {stored
+            ? 'Only the first 1 MB of this body was saved in the history.'
+            : 'The body is larger than 50 MB and was truncated for display.'}
         </div>
       )}
       <div className="pane-body" role="tabpanel">

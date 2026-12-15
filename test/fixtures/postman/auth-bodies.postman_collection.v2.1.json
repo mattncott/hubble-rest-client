@@ -1,0 +1,207 @@
+{
+  "info": {
+    "_postman_id": "5b2f7a10-0c1d-4e2f-8a3b-6c7d8e9f0a12",
+    "name": "Auth and Bodies",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "oauth2",
+    "oauth2": [
+      { "key": "grant_type", "value": "client_credentials", "type": "string" },
+      { "key": "accessTokenUrl", "value": "{{idp}}/oauth/token", "type": "string" },
+      { "key": "clientId", "value": "service-client", "type": "string" },
+      { "key": "clientSecret", "value": "{{clientSecret}}", "type": "string" },
+      { "key": "scope", "value": "orders:read", "type": "string" },
+      { "key": "client_authentication", "value": "body", "type": "string" },
+      { "key": "accessToken", "value": "leaked-access-token", "type": "string" },
+      { "key": "addTokenTo", "value": "header", "type": "string" }
+    ]
+  },
+  "item": [
+    {
+      "name": "Inherited",
+      "item": [
+        {
+          "name": "List orders",
+          "request": { "method": "GET", "header": [], "url": "{{base}}/orders" }
+        },
+        {
+          "name": "Explicit inherit",
+          "request": {
+            "auth": { "type": "inherit" },
+            "method": "GET",
+            "header": [],
+            "url": "{{base}}/orders/1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Keys",
+      "auth": {
+        "type": "apikey",
+        "apikey": [
+          { "key": "key", "value": "api_key", "type": "string" },
+          { "key": "value", "value": "{{apiKey}}", "type": "string" },
+          { "key": "in", "value": "query", "type": "string" }
+        ]
+      },
+      "item": [
+        {
+          "name": "Search by key",
+          "request": { "method": "GET", "header": [], "url": "{{base}}/search?q=x" }
+        },
+        {
+          "name": "Basic override",
+          "request": {
+            "auth": {
+              "type": "basic",
+              "basic": [
+                { "key": "username", "value": "admin", "type": "string" },
+                { "key": "password", "value": "FAKE-TEST-PASSWORD", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{base}}/admin"
+          }
+        },
+        {
+          "name": "No auth",
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "header": [],
+            "url": "{{base}}/public"
+          }
+        }
+      ]
+    },
+    {
+      "name": "User login (PKCE)",
+      "request": {
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [
+            { "key": "grant_type", "value": "authorization_code_with_pkce", "type": "string" },
+            { "key": "challengeAlgorithm", "value": "S256", "type": "string" },
+            { "key": "authUrl", "value": "https://id.example.com/authorize", "type": "string" },
+            { "key": "accessTokenUrl", "value": "https://id.example.com/token", "type": "string" },
+            { "key": "clientId", "value": "desktop", "type": "string" },
+            { "key": "clientSecret", "value": "pkce-secret", "type": "string" },
+            { "key": "scope", "value": "openid profile", "type": "string" },
+            { "key": "redirect_uri", "value": "http://127.0.0.1:8765/cb", "type": "string" },
+            { "key": "headerPrefix", "value": "Token", "type": "string" },
+            { "key": "refreshToken", "value": "leaked-refresh-token", "type": "string" }
+          ]
+        },
+        "method": "GET",
+        "header": [],
+        "url": "{{base}}/me"
+      }
+    },
+    {
+      "name": "Implicit login",
+      "request": {
+        "auth": {
+          "type": "oauth2",
+          "oauth2": [{ "key": "grant_type", "value": "implicit", "type": "string" }]
+        },
+        "method": "GET",
+        "header": [],
+        "url": "{{base}}/implicit"
+      }
+    },
+    {
+      "name": "Bodies",
+      "item": [
+        {
+          "name": "Upload documents",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base}}/documents",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "title", "value": "Q3 report", "type": "text" },
+                {
+                  "key": "draft",
+                  "value": "true",
+                  "type": "text",
+                  "disabled": true,
+                  "description": "Only for drafts"
+                },
+                {
+                  "key": "files",
+                  "type": "file",
+                  "src": ["C:\\Users\\someone\\Documents\\q3.pdf", "/home/someone/q3-appendix.pdf"]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Upload firmware",
+          "request": {
+            "method": "PUT",
+            "header": [],
+            "url": "{{base}}/firmware",
+            "body": { "mode": "file", "file": { "src": "/home/someone/firmware.bin" } }
+          }
+        },
+        {
+          "name": "Render page",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base}}/render",
+            "body": {
+              "mode": "raw",
+              "raw": "<h1>{{title}}</h1>",
+              "options": { "raw": { "language": "html" } }
+            }
+          }
+        },
+        {
+          "name": "Run script",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base}}/run",
+            "body": {
+              "mode": "raw",
+              "raw": "console.log(1)",
+              "options": { "raw": { "language": "javascript" } }
+            }
+          }
+        },
+        {
+          "name": "Plain text",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base}}/notes",
+            "body": { "mode": "raw", "raw": "hello" }
+          }
+        },
+        {
+          "name": "Order query",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": "{{base}}/graphql",
+            "body": {
+              "mode": "graphql",
+              "graphql": {
+                "query": "query Order($id: ID!) { order(id: $id) { id total } }",
+                "variables": "{\n  \"id\": \"{{orderId}}\"\n}"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [{ "key": "base", "value": "https://orders.example.com", "type": "default" }]
+}

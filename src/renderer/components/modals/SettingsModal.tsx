@@ -18,6 +18,17 @@ export function SettingsModal() {
     else setTimeoutText(String(settings.requestTimeoutMs));
   };
 
+  const clearHistory = async (): Promise<void> => {
+    if (!(await useUi.getState().confirm('Delete the saved responses of every request?', 'Clear')))
+      return;
+    try {
+      await api().history.delete(null);
+      useUi.getState().toast('success', 'Response history cleared');
+    } catch (err) {
+      useUi.getState().toast('error', `Could not clear history: ${errorText(err)}`);
+    }
+  };
+
   const checkNow = async (): Promise<void> => {
     try {
       await api().updates.check();
@@ -61,6 +72,45 @@ export function SettingsModal() {
           />
           <button className="button" data-testid="check-updates" onClick={() => void checkNow()}>
             Check now
+          </button>
+        </div>
+
+        <label htmlFor="setting-history">Save response history</label>
+        <div className="row-inline">
+          <input
+            id="setting-history"
+            type="checkbox"
+            checked={settings.saveHistory}
+            data-testid="setting-history"
+            onChange={(e) => void update({ saveHistory: e.target.checked })}
+          />
+          <span className="hint">Last 20 responses per request.</span>
+          <button
+            className="button"
+            data-testid="clear-history"
+            onClick={() => void clearHistory()}
+          >
+            Clear all history
+          </button>
+        </div>
+
+        <label htmlFor="setting-cookies">Send and store cookies</label>
+        <div className="row-inline">
+          <input
+            id="setting-cookies"
+            type="checkbox"
+            checked={settings.cookiesEnabled}
+            data-testid="setting-cookies"
+            onChange={(e) => void update({ cookiesEnabled: e.target.checked })}
+          />
+          <button
+            className="button"
+            data-testid="manage-cookies"
+            onClick={() => {
+              useUi.getState().openModal({ kind: 'cookies' });
+            }}
+          >
+            Manage cookies…
           </button>
         </div>
 

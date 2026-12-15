@@ -43,3 +43,13 @@ export function mergeParams(parsed: KeyValue[], existing: KeyValue[]): KeyValue[
   });
   return [...merged, ...queue];
 }
+
+/** OAuth logins come back to a one-shot server on this machine: only loopback http qualifies. */
+export function isLoopbackHttpUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}

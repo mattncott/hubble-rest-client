@@ -56,6 +56,29 @@ module.exports = {
       to: { path: '^src/(main|renderer|preload)/' },
     },
     {
+      name: 'shared-not-to-node-builtins',
+      comment:
+        'Shared code is bundled into the sandboxed renderer too, so it may not use Node built-ins.',
+      severity: 'error',
+      from: { path: '^src/shared/', pathNot: TEST_FILE },
+      to: { dependencyTypes: ['core'] },
+    },
+    {
+      name: 'tough-cookie-only-in-cookie-jar',
+      comment:
+        'Cookie handling (matching, persistence, sealing) lives in one place: cookie-jar.ts.',
+      severity: 'error',
+      from: { path: '^src/', pathNot: ['^src/main/services/cookie-jar\\.ts$', TEST_FILE] },
+      to: { path: '^node_modules/tough-cookie/' },
+    },
+    {
+      name: 'oauth-not-to-cookie-jar',
+      comment: 'Token requests never carry cookies: the OAuth client must not reach the jar.',
+      severity: 'error',
+      from: { path: '^src/main/services/oauth\\.ts$' },
+      to: { path: '^src/main/services/cookie-jar\\.ts$' },
+    },
+    {
       name: 'only-composition-root-imports-implementations',
       comment: 'Services depend on interfaces, which keeps implementations swappable.',
       severity: 'error',
@@ -82,6 +105,8 @@ module.exports = {
           '^src/main/services/variable-resolver\\.ts$',
           '^src/main/services/import-export/import-export-service\\.ts$',
           '^src/main/services/update-service\\.ts$',
+          '^src/main/services/cookie-jar\\.ts$',
+          '^src/main/services/oauth\\.ts$',
         ],
         dependencyTypesNot: ['type-only'],
       },

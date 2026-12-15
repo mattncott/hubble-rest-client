@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeRequest, variable } from '../../../test/support/builders';
-import type { KeyValue } from '../../shared/models';
+import type { Auth, Body, KeyValue } from '../../shared/models';
 import type { VariableScope } from '../../shared/variables';
 import { VariableResolver } from './variable-resolver';
 
@@ -38,6 +38,79 @@ describe('VariableResolver.resolveRequest', () => {
       scopes,
     );
     expect(request.body).toEqual({ type: 'form-urlencoded', fields: [row('42', 'api.test')] });
+  });
+
+  it('resolves every auth field', () => {
+    const resolve = (auth: Auth) =>
+      resolver.resolveRequest(makeRequest({ auth }), scopes).request.auth;
+    expect(resolve({ type: 'basic', username: '{{id}}', password: '{{token}}' })).toEqual({
+      type: 'basic',
+      username: '42',
+      password: 'secret-token',
+    });
+    expect(resolve({ type: 'apikey', key: 'k{{id}}', value: '{{token}}', addTo: 'query' })).toEqual(
+      { type: 'apikey', key: 'k42', value: 'secret-token', addTo: 'query' },
+    );
+    const oauth = resolve({
+      type: 'oauth2',
+      grantType: 'client_credentials',
+      accessTokenUrl: 'https://{{host}}/t',
+      authUrl: '{{host}}',
+      clientId: '{{id}}',
+      clientSecret: '{{token}}',
+      scope: '{{id}}',
+      redirectUri: '{{host}}',
+      clientAuth: 'header',
+      accessToken: '{{token}}',
+      refreshToken: '{{id}}',
+      expiresAt: null,
+      headerPrefix: '{{id}}',
+    });
+    expect(oauth).toMatchObject({
+      accessTokenUrl: 'https://api.test/t',
+      authUrl: 'api.test',
+      clientId: '42',
+      clientSecret: 'secret-token',
+      scope: '42',
+      redirectUri: 'api.test',
+      accessToken: 'secret-token',
+      refreshToken: '42',
+      headerPrefix: '42',
+    });
+  });
+
+  it('resolves raw text, GraphQL and multipart text values, never file paths', () => {
+    const body = (b: Body) =>
+      resolver.resolveRequest(makeRequest({ body: b }), scopes).request.body;
+    expect(body({ type: 'raw', language: 'xml', text: '<{{id}}/>' })).toEqual({
+      type: 'raw',
+      language: 'xml',
+      text: '<42/>',
+    });
+    expect(body({ type: 'graphql', query: '{{id}}', variables: '{"h":"{{host}}"}' })).toEqual({
+      type: 'graphql',
+      query: '42',
+      variables: '{"h":"api.test"}',
+    });
+    expect(
+      body({
+        type: 'multipart',
+        fields: [
+          { key: '{{id}}', value: '{{host}}', kind: 'text', enabled: true },
+          { key: 'f', value: '/{{id}}', kind: 'file', enabled: true },
+          { key: 'off', value: '{{id}}', kind: 'text', enabled: false },
+        ],
+      }),
+    ).toEqual({
+      type: 'multipart',
+      fields: [
+        { key: '42', value: 'api.test', kind: 'text', enabled: true },
+        { key: 'f', value: '/{{id}}', kind: 'file', enabled: true },
+        { key: 'off', value: '{{id}}', kind: 'text', enabled: false },
+      ],
+    });
+    const binary: Body = { type: 'binary', filePath: '{{id}}' };
+    expect(body(binary)).toBe(binary);
   });
 
   it('leaves disabled rows, non-bearer auth and other bodies untouched', () => {

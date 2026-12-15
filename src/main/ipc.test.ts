@@ -1,12 +1,20 @@
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeEnvironment, makeProject, makeRequest } from '../../test/support/builders';
-import { FakeFileDialogs, FakeUpdater, RecordingTelemetry } from '../../test/support/fakes';
+import {
+  emptyJar,
+  FakeFileDialogs,
+  FakeUpdater,
+  RecordingTelemetry,
+  unusedOAuth,
+} from '../../test/support/fakes';
 import { InMemoryStorage } from '../../test/support/in-memory-storage';
 import { CHANNELS } from '../shared/ipc-contract';
 import type { Services } from './composition-root';
 import { createHandlers, registerIpc } from './ipc';
+import { CookieJarService } from './services/cookie-jar';
 import { HttpEngine } from './services/http-engine';
+import { OAuthService } from './services/oauth';
 import { ImportExportService } from './services/import-export/import-export-service';
 import { UpdateService } from './services/update-service';
 import { VariableResolver } from './services/variable-resolver';
@@ -27,13 +35,28 @@ beforeEach(() => {
     appInfo: { version: '1.2.3', platform: 'test' },
     storage,
     telemetry,
-    http: new HttpEngine(new VariableResolver(), storage, telemetry, () =>
-      Promise.resolve(new Response('pong')),
+    http: new HttpEngine(
+      new VariableResolver(),
+      storage,
+      telemetry,
+      () => Promise.resolve(new Response('pong')),
+      emptyJar,
+      unusedOAuth,
     ),
     io: new ImportExportService(storage, '1.2.3', telemetry),
     updates: new UpdateService(updater, true, telemetry),
     // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment -- structural fake; the real class opens native dialogs.
     files,
+    cookies: new CookieJarService(storage),
+    oauth: new OAuthService(
+      () =>
+        Promise.resolve(
+          new Response('{"access_token":"at"}', {
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+      () => Promise.resolve(),
+    ),
   };
 });
 
@@ -126,6 +149,74 @@ describe('createHandlers', () => {
     expect((await h['io:import']({ text, onConflict: 'replace' })).environments).toBe(1);
   });
 
+  it('copies a request as curl', async () => {
+    const h = createHandlers(services);
+    expect(
+      await h['http:curl']({ projectId: 'p', request: makeRequest({ url: 'http://a' }) }),
+    ).toBe(`curl --globoff \\\n  -X 'GET' \\\n  'http://a/'`);
+  });
+
+  it('remembers picked files, most recent first, without duplicates', async () => {
+    const h = createHandlers(services);
+    files.answer = '/a';
+    await h['files:pick']();
+    files.answer = '/b';
+    await h['files:pick']();
+    files.answer = '/a';
+    expect(await h['files:pick']()).toBe('/a');
+    expect((await storage.getSettings()).pickedFiles).toEqual(['/a', '/b']);
+    files.answer = null;
+    expect(await h['files:pick']()).toBeNull();
+  });
+
+  it('gets OAuth tokens for oauth2 requests only', async () => {
+    const h = createHandlers(services);
+    const auth = {
+      type: 'oauth2',
+      grantType: 'client_credentials',
+      accessTokenUrl: 'https://id.test/token',
+      authUrl: '',
+      clientId: 'c',
+      clientSecret: '',
+      scope: '',
+      redirectUri: '',
+      clientAuth: 'body',
+      accessToken: '',
+      refreshToken: '',
+      expiresAt: null,
+      headerPrefix: 'Bearer',
+    } as const;
+    expect(
+      (await h['oauth:getToken']({ projectId: 'p', request: makeRequest({ auth }) })).accessToken,
+    ).toBe('at');
+    await expect(h['oauth:getToken']({ projectId: 'p', request: makeRequest() })).rejects.toThrow(
+      'does not use OAuth 2.0',
+    );
+    expect(h['oauth:cancel']('r1')).toBeUndefined();
+  });
+
+  it('lists and deletes history', async () => {
+    const h = createHandlers(services);
+    const request = makeRequest({ id: 'r1' });
+    await storage.workspace.saveProject(makeProject({ id: 'p', items: [request] }));
+    await h['http:send']({ sendId: 's', projectId: 'p', request });
+    expect(await h['history:list']('r1')).toHaveLength(1);
+    await h['history:delete'](['r1']);
+    expect(await h['history:list']('r1')).toEqual([]);
+    await h['history:delete'](null);
+  });
+
+  it('lists, deletes and clears cookies', async () => {
+    const h = createHandlers(services);
+    const url = new URL('http://a.test/');
+    await services.cookies.store(url, ['a=1', 'b=2']);
+    expect((await h['cookies:list']()).map((c) => c.name).sort()).toEqual(['a', 'b']);
+    await h['cookies:delete']({ domain: 'a.test', path: '/', name: 'a' });
+    expect((await h['cookies:list']()).map((c) => c.name)).toEqual(['b']);
+    await h['cookies:clear']();
+    expect(await h['cookies:list']()).toEqual([]);
+  });
+
   it('checks for and installs updates', async () => {
     const h = createHandlers(services);
     expect(h['updates:getState']()).toEqual({ state: 'idle' });
@@ -171,6 +262,12 @@ describe('registerIpc', () => {
     expect(() => invoke('settings:get', 'file:///x', 'extra')).toThrow(
       'Invalid arguments for settings:get',
     );
+  });
+
+  it('keeps main-owned settings out of reach of the renderer', async () => {
+    registerIpc(ipcMain, services, () => true);
+    await invoke('settings:update', 'file:///x', { pickedFiles: ['/etc/passwd'] });
+    expect((await storage.getSettings()).pickedFiles).toEqual([]);
   });
 
   it('passes the parsed arguments on', async () => {

@@ -1,23 +1,59 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   makeEnvironment,
   makeProject,
   makeRequest,
   variable,
 } from '../../../test/support/builders';
-import { RecordingTelemetry } from '../../../test/support/fakes';
+import { emptyJar, RecordingTelemetry, unusedOAuth } from '../../../test/support/fakes';
 import { InMemoryStorage } from '../../../test/support/in-memory-storage';
-import { MAX_RESPONSE_BYTES } from '../../shared/constants';
-import type { KeyValue, RequestDefinition } from '../../shared/models';
-import { buildFetchInit, HttpEngine } from './http-engine';
+import {
+  MAX_HISTORY_BODY_BYTES,
+  MAX_PICKED_FILES,
+  MAX_RESPONSE_BYTES,
+} from '../../shared/constants';
+import type { Auth, KeyValue, OAuth2Auth, RequestDefinition } from '../../shared/models';
+import type { CookieHooks } from './http-transport';
+import { HttpEngine, prepareRequest, toTransportInit } from './http-engine';
 import { VariableResolver } from './variable-resolver';
 
 const row = (key: string, value: string, enabled = true): KeyValue => ({ key, value, enabled });
 
-describe('buildFetchInit', () => {
-  const build = (patch: Partial<RequestDefinition>) => buildFetchInit(makeRequest(patch));
+const oauth2 = (patch: Partial<OAuth2Auth> = {}): OAuth2Auth => ({
+  type: 'oauth2',
+  grantType: 'client_credentials',
+  accessTokenUrl: 'https://id.test/token',
+  authUrl: '',
+  clientId: 'cid',
+  clientSecret: 'cs',
+  scope: '',
+  redirectUri: '',
+  clientAuth: 'header',
+  accessToken: '',
+  refreshToken: '',
+  expiresAt: null,
+  headerPrefix: 'Bearer',
+  ...patch,
+});
+
+describe('prepareRequest', () => {
+  const build = (patch: Partial<RequestDefinition>) => {
+    const p = prepareRequest(makeRequest(patch));
+    return {
+      url: p.url,
+      body: p.body,
+      init: {
+        method: p.method,
+        headers: new Headers(p.headers),
+        body: p.body?.kind === 'text' ? p.body.text : undefined,
+      },
+    };
+  };
   const headersOf = (patch: Partial<RequestDefinition>) =>
-    Object.fromEntries((build(patch).init.headers as Headers).entries());
+    Object.fromEntries(build(patch).init.headers.entries());
 
   it('upper-cases the method, adds http:// when the scheme is missing and appends params', () => {
     const { url, init } = build({
@@ -27,7 +63,6 @@ describe('buildFetchInit', () => {
     });
     expect(init.method).toBe('PATCH');
     expect(url.href).toBe('http://localhost:8080/a?q=1');
-    expect(init.redirect).toBe('follow');
     expect(init.body).toBeUndefined();
   });
 
@@ -67,7 +102,7 @@ describe('buildFetchInit', () => {
   it('sends a JSON body as-is with a default Content-Type', () => {
     const { init } = build({ method: 'POST', body: { type: 'json', text: '{"a": 1}' } });
     expect(init.body).toBe('{"a": 1}');
-    expect((init.headers as Headers).get('content-type')).toBe('application/json');
+    expect(init.headers.get('content-type')).toBe('application/json');
   });
 
   it('keeps a Content-Type the user set', () => {
@@ -88,7 +123,7 @@ describe('buildFetchInit', () => {
       },
     });
     expect(init.body).toBe('a+b=1%262');
-    expect((init.headers as Headers).get('content-type')).toBe('application/x-www-form-urlencoded');
+    expect(init.headers.get('content-type')).toBe('application/x-www-form-urlencoded');
   });
 
   it('does not send unsupported bodies', () => {
@@ -102,6 +137,168 @@ describe('buildFetchInit', () => {
       `${method} requests cannot have a body`,
     );
   });
+
+  describe('auth', () => {
+    const authHeader = (auth: Auth) => headersOf({ auth }).authorization;
+
+    it('encodes basic credentials as UTF-8', () => {
+      expect(authHeader({ type: 'basic', username: 'ü', password: 'p:w' })).toBe(
+        `Basic ${Buffer.from('ü:p:w').toString('base64')}`,
+      );
+      expect(authHeader({ type: 'basic', username: '', password: '' })).toBeUndefined();
+    });
+
+    it('adds an API key as a header or appended to the query', () => {
+      expect(
+        headersOf({ auth: { type: 'apikey', key: 'X-Key', value: 'k', addTo: 'header' } }),
+      ).toMatchObject({ 'x-key': 'k' });
+      expect(
+        build({
+          url: 'http://a.test/p?x=a%20b',
+          auth: { type: 'apikey', key: 'api key', value: 'v&1', addTo: 'query' },
+        }).url.href,
+      ).toBe('http://a.test/p?x=a%20b&api%20key=v%261');
+      expect(
+        build({
+          url: 'http://a.test/',
+          auth: { type: 'apikey', key: 'k', value: 'v', addTo: 'query' },
+        }).url.search,
+      ).toBe('?k=v');
+      expect(() =>
+        build({ auth: { type: 'apikey', key: 'bad key', value: 'v', addTo: 'header' } }),
+      ).toThrow('Invalid header');
+    });
+
+    it('sends an OAuth 2.0 access token with its prefix', () => {
+      expect(authHeader(oauth2({ accessToken: 'at', headerPrefix: 'Token' }))).toBe('Token at');
+      expect(authHeader(oauth2())).toBeUndefined();
+    });
+  });
+
+  describe('bodies', () => {
+    it('sends raw text with a Content-Type per language unless set', () => {
+      const xml = build({ method: 'POST', body: { type: 'raw', language: 'xml', text: '<a/>' } });
+      expect(xml.init.body).toBe('<a/>');
+      expect(xml.init.headers.get('content-type')).toBe('application/xml');
+      const custom = build({
+        method: 'POST',
+        headers: [row('Content-Type', 'text/x')],
+        body: { type: 'raw', language: 'html', text: '' },
+      });
+      expect(custom.init.headers.get('content-type')).toBe('text/x');
+    });
+
+    it('sends GraphQL as JSON, omitting blank variables and rejecting invalid ones', () => {
+      const withVars = build({
+        method: 'POST',
+        body: { type: 'graphql', query: '{ a }', variables: '{"id": 1}' },
+      });
+      expect(JSON.parse(withVars.init.body ?? '')).toEqual({
+        query: '{ a }',
+        variables: { id: 1 },
+      });
+      expect(withVars.init.headers.get('content-type')).toBe('application/json');
+      const blank = build({
+        method: 'POST',
+        body: { type: 'graphql', query: 'q', variables: ' ' },
+      });
+      expect(blank.init.body).toBe('{"query":"q"}');
+      expect(() =>
+        build({ method: 'POST', body: { type: 'graphql', query: 'q', variables: '{' } }),
+      ).toThrow('GraphQL variables are not valid JSON');
+    });
+
+    it('describes multipart fields and drops a user Content-Type', () => {
+      const { body, init } = build({
+        method: 'POST',
+        headers: [row('Content-Type', 'multipart/form-data; boundary=x')],
+        body: {
+          type: 'multipart',
+          fields: [
+            { key: 'a', value: '1', kind: 'text', enabled: true },
+            { key: 'off', value: '2', kind: 'text', enabled: false },
+            { key: 'f', value: '/tmp/x', kind: 'file', enabled: true },
+          ],
+        },
+      });
+      expect(body).toEqual({
+        kind: 'multipart',
+        fields: [
+          { name: 'a', value: '1', file: false },
+          { name: 'f', value: '/tmp/x', file: true },
+        ],
+      });
+      expect(init.headers.has('content-type')).toBe(false);
+      expect(() =>
+        build({
+          method: 'POST',
+          body: {
+            type: 'multipart',
+            fields: [{ key: 'f', value: '', kind: 'file', enabled: true }],
+          },
+        }),
+      ).toThrow('Pick a file for field "f"');
+    });
+
+    it('describes a binary body as a file with a default Content-Type', () => {
+      const { body, init } = build({ method: 'PUT', body: { type: 'binary', filePath: '/x.bin' } });
+      expect(body).toEqual({ kind: 'file', path: '/x.bin' });
+      expect(init.headers.get('content-type')).toBe('application/octet-stream');
+      expect(() => build({ method: 'PUT', body: { type: 'binary', filePath: '' } })).toThrow(
+        'Pick a file',
+      );
+    });
+  });
+});
+
+describe('toTransportInit', () => {
+  let dir: string;
+  let file: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'hubble-engine-'));
+    file = join(dir, 'data.bin');
+    await writeFile(file, 'FILEDATA');
+  });
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const prepared = (body: RequestDefinition['body']) =>
+    prepareRequest(makeRequest({ method: 'POST', body }));
+
+  it('reads a binary body only from a picked file', async () => {
+    const { init } = await toTransportInit(prepared({ type: 'binary', filePath: file }), [file]);
+    expect(Buffer.from(init.body as Uint8Array).toString()).toBe('FILEDATA');
+    expect(init.redirect).toBe('follow');
+    await expect(toTransportInit(prepared({ type: 'binary', filePath: file }), [])).rejects.toThrow(
+      'File not allowed',
+    );
+    const missing = join(dir, 'missing');
+    await expect(
+      toTransportInit(prepared({ type: 'binary', filePath: missing }), [missing]),
+    ).rejects.toThrow('Cannot read file');
+  });
+
+  it('encodes multipart with a matching boundary', async () => {
+    const { init } = await toTransportInit(
+      prepared({
+        type: 'multipart',
+        fields: [
+          { key: 'note', value: 'hi', kind: 'text', enabled: true },
+          { key: 'doc', value: file, kind: 'file', enabled: true },
+        ],
+      }),
+      [file],
+    );
+    const type = new Headers(init.headers).get('content-type') ?? '';
+    const boundary = /boundary=(.+)$/.exec(type)?.[1] ?? 'missing';
+    const text = Buffer.from(init.body as Uint8Array).toString();
+    expect(type).toMatch(/^multipart\/form-data; boundary=/);
+    expect(text).toContain(`--${boundary}\r\n`);
+    expect(text).toContain('name="note"\r\n\r\nhi\r\n');
+    expect(text).toContain('name="doc"; filename="data.bin"');
+    expect(text).toContain('FILEDATA');
+    expect(text.trimEnd().endsWith(`--${boundary}--`)).toBe(true);
+  });
 });
 
 describe('HttpEngine.send', () => {
@@ -109,8 +306,11 @@ describe('HttpEngine.send', () => {
   let telemetry: RecordingTelemetry;
   let calls: { url: string; init: RequestInit }[];
 
-  const engineWith = (fetchImpl: typeof fetch) =>
-    new HttpEngine(new VariableResolver(), storage, telemetry, fetchImpl);
+  const engineWith = (
+    fetchImpl: typeof fetch,
+    cookies: CookieHooks = emptyJar,
+    oauth: ConstructorParameters<typeof HttpEngine>[5] = unusedOAuth,
+  ) => new HttpEngine(new VariableResolver(), storage, telemetry, fetchImpl, cookies, oauth);
   const replying =
     (response: () => Response): typeof fetch =>
     (input, init) => {
@@ -332,5 +532,261 @@ describe('HttpEngine.send', () => {
       const result = await decode(null);
       expect(result).toMatchObject({ bodyText: '', sizeBytes: 0 });
     });
+  });
+
+  describe('history', () => {
+    /** Adds the request to project p1 (history is kept only for saved requests), sends it and
+     * waits for the background history write. */
+    const recorded = async (engine: HttpEngine, request: RequestDefinition) => {
+      const project = await storage.workspace
+        .getProject('p1')
+        .catch(() => makeProject({ id: 'p1' }));
+      await storage.workspace.saveProject({ ...project, items: [...project.items, request] });
+      const result = await send(engine, request);
+      await engine.historyWritten();
+      return result;
+    };
+
+    it('stores the unresolved request and the response, newest first', async () => {
+      await storage.workspace.saveProject(
+        makeProject({ id: 'p1', variables: [variable('h', 'x.test')] }),
+      );
+      const request = makeRequest({
+        id: 'r1',
+        method: 'post',
+        url: 'http://{{h}}/a',
+        params: [row('q', '{{h}}')],
+        headers: [row('Authorization', 'secret')],
+        body: { type: 'json', text: '{}' },
+      });
+      const engine = engineWith(replying(() => new Response('pong', { status: 201 })));
+      await recorded(engine, request);
+      const [entry] = await storage.history.listHistory('r1');
+      expect(entry).toMatchObject({
+        method: 'POST',
+        url: 'http://{{h}}/a?q={{h}}',
+        status: 201,
+        bodyText: 'pong',
+        truncated: false,
+      });
+      expect(JSON.stringify(entry)).not.toContain('secret');
+      expect(JSON.stringify(entry)).not.toContain('x.test');
+    });
+
+    it('stores network errors but not cancelled sends, and nothing when disabled', async () => {
+      const failing = engineWith(() => Promise.reject(new Error('down')));
+      await recorded(failing, makeRequest({ id: 'r2' }));
+      expect((await storage.history.listHistory('r2'))[0]?.error).toBe('down');
+
+      const engine = engineWith(hanging);
+      const pending = recorded(engine, makeRequest({ id: 'r3' }));
+      await started;
+      engine.cancel('s1');
+      await pending;
+      expect(await storage.history.listHistory('r3')).toEqual([]);
+
+      await storage.settings.updateSettings({ saveHistory: false });
+      await recorded(failing, makeRequest({ id: 'r4' }));
+      expect(await storage.history.listHistory('r4')).toEqual([]);
+    });
+
+    it('caps stored text and binary bodies at 1 MB', async () => {
+      const big = 'a'.repeat(MAX_HISTORY_BODY_BYTES + 10);
+      await recorded(engineWith(replying(() => new Response(big))), makeRequest({ id: 't' }));
+      const [text] = await storage.history.listHistory('t');
+      expect(text?.bodyText.length).toBe(MAX_HISTORY_BODY_BYTES);
+      expect(text?.truncated).toBe(true);
+
+      const bin = new Uint8Array(MAX_HISTORY_BODY_BYTES + 10);
+      const headers = { 'content-type': 'image/png' };
+      await recorded(
+        engineWith(replying(() => new Response(bin, { headers }))),
+        makeRequest({ id: 'b' }),
+      );
+      const [binary] = await storage.history.listHistory('b');
+      expect(Buffer.from(binary?.bodyBase64 ?? '', 'base64').byteLength).toBeLessThanOrEqual(
+        MAX_HISTORY_BODY_BYTES + 2,
+      );
+      expect(binary?.truncated).toBe(true);
+    });
+
+    it('a history write failure does not fail the send', async () => {
+      vi.spyOn(storage.history, 'addHistory').mockRejectedValue(new Error('disk full'));
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const result = await recorded(engineWith(replying(() => new Response('ok'))), makeRequest());
+      expect(result.status).toBe(200);
+    });
+
+    it('returns the response without waiting for the history write', async () => {
+      let finish = (): void => undefined;
+      vi.spyOn(storage.history, 'addHistory').mockReturnValue(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const request = makeRequest();
+      await storage.workspace.saveProject(makeProject({ id: 'p1', items: [request] }));
+      const engine = engineWith(replying(() => new Response('ok')));
+      // Would never resolve if send awaited the (stuck) history write.
+      expect((await send(engine, request)).status).toBe(200);
+      let written = false;
+      void engine.historyWritten().then(() => {
+        written = true;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(written).toBe(false);
+      finish();
+      await engine.historyWritten();
+      expect(written).toBe(true);
+    });
+
+    it('keeps recording after a history write that rejected', async () => {
+      const engine = engineWith(replying(() => new Response('ok')));
+      const internals = engine as unknown as { record: (...args: unknown[]) => Promise<void> };
+      vi.spyOn(internals, 'record').mockRejectedValueOnce(new Error('boom'));
+      await recorded(engine, makeRequest({ id: 'first' }));
+      await recorded(engine, makeRequest({ id: 'second' }));
+      expect(await storage.history.listHistory('second')).toHaveLength(1);
+    });
+
+    it('stores response headers without Set-Cookie', async () => {
+      const headers = new Headers([
+        ['set-cookie', 'sid=1'],
+        ['x-kept', '1'],
+      ]);
+      await recorded(
+        engineWith(replying(() => new Response('ok', { headers }))),
+        makeRequest({ id: 'sc' }),
+      );
+      const [entry] = await storage.history.listHistory('sc');
+      expect(entry?.headers).toEqual([
+        ['content-type', 'text/plain;charset=UTF-8'],
+        ['x-kept', '1'],
+      ]);
+    });
+  });
+
+  it('passes the cookie jar to the transport only when cookies are enabled', async () => {
+    const jar: CookieHooks = { get: () => Promise.resolve(''), store: () => Promise.resolve() };
+    const engine = engineWith(
+      replying(() => new Response('ok')),
+      jar,
+    );
+    await send(engine, makeRequest());
+    expect((calls[0]?.init as { cookies?: unknown }).cookies).toBe(jar);
+    await storage.settings.updateSettings({ cookiesEnabled: false });
+    await send(engine, makeRequest());
+    expect((calls[1]?.init as { cookies?: unknown }).cookies).toBeUndefined();
+  });
+
+  describe('OAuth 2.0 refresh', () => {
+    const expired = oauth2({ accessToken: 'old', refreshToken: 'rt', expiresAt: 1 });
+
+    it('refreshes an expired token first and returns the new tokens', async () => {
+      const tokens = { accessToken: 'new', refreshToken: 'rt2', expiresAt: Date.now() + 60_000 };
+      const refresh = vi.fn().mockResolvedValue(tokens);
+      const engine = engineWith(
+        replying(() => new Response('ok')),
+        undefined,
+        { refresh },
+      );
+      const result = await send(engine, makeRequest({ auth: expired }));
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(new Headers(calls[0]?.init.headers).get('authorization')).toBe('Bearer new');
+      expect(result.tokens).toEqual(tokens);
+    });
+
+    it('also refreshes a token that expires within 30 s', async () => {
+      const refresh = vi
+        .fn()
+        .mockResolvedValue({ accessToken: 'new', refreshToken: 'rt', expiresAt: null });
+      const engine = engineWith(
+        replying(() => new Response('ok')),
+        undefined,
+        { refresh },
+      );
+      await send(engine, makeRequest({ auth: { ...expired, expiresAt: Date.now() + 10_000 } }));
+      expect(refresh).toHaveBeenCalledOnce();
+    });
+
+    it('reports a failed refresh without sending', async () => {
+      const refresh = vi.fn().mockRejectedValue(new Error('invalid_grant'));
+      const engine = engineWith(
+        replying(() => new Response('ok')),
+        undefined,
+        { refresh },
+      );
+      const result = await send(engine, makeRequest({ auth: expired }));
+      expect(result.error).toBe('Token refresh failed: invalid_grant');
+      expect(calls).toEqual([]);
+    });
+
+    it('sends what is there when there is no refresh token or it has not expired', async () => {
+      const refresh = vi.fn();
+      const engine = engineWith(
+        replying(() => new Response('ok')),
+        undefined,
+        { refresh },
+      );
+      await send(engine, makeRequest({ auth: { ...expired, refreshToken: '' } }));
+      await send(engine, makeRequest({ auth: { ...expired, expiresAt: Date.now() + 60_000 } }));
+      expect(refresh).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('HttpEngine.allowFile', () => {
+  it('remembers picked files, newest first, without duplicates and capped', async () => {
+    const storage = new InMemoryStorage();
+    const engine = new HttpEngine(
+      new VariableResolver(),
+      storage,
+      new RecordingTelemetry(),
+      fetch,
+      emptyJar,
+      unusedOAuth,
+    );
+    for (let i = 0; i < MAX_PICKED_FILES + 1; i++) await engine.allowFile(`/f${String(i)}`);
+    await engine.allowFile('/f5');
+    const { pickedFiles } = await storage.settings.getSettings();
+    expect(pickedFiles).toHaveLength(MAX_PICKED_FILES);
+    expect(pickedFiles.slice(0, 2)).toEqual(['/f5', `/f${String(MAX_PICKED_FILES)}`]);
+    expect(pickedFiles).not.toContain('/f0');
+  });
+});
+
+describe('HttpEngine.curl', () => {
+  it('builds the resolved request as curl', async () => {
+    const storage = new InMemoryStorage();
+    await storage.workspace.saveProject(
+      makeProject({ id: 'p1', variables: [variable('t', 'tok')] }),
+    );
+    const engine = new HttpEngine(
+      new VariableResolver(),
+      storage,
+      new RecordingTelemetry(),
+      fetch,
+      emptyJar,
+      unusedOAuth,
+    );
+    const out = await engine.curl({
+      projectId: 'p1',
+      request: makeRequest({
+        method: 'POST',
+        url: 'http://a.test/x',
+        auth: { type: 'bearer', token: '{{t}}' },
+        body: { type: 'json', text: '{"a":1}' },
+      }),
+    });
+    expect(out).toBe(
+      [
+        `curl --globoff`,
+        `-X 'POST'`,
+        `'http://a.test/x'`,
+        `-H 'Authorization: Bearer tok'`,
+        `-H 'Content-Type: application/json'`,
+        `--data-raw '{"a":1}'`,
+      ].join(' \\\n  '),
+    );
   });
 });

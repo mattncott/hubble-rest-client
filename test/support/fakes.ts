@@ -1,10 +1,23 @@
 /** Hand-written fakes of the main-process seams (no mocking library, testing.md §2). */
 import type { FileToWrite } from '../../src/main/services/file-dialogs';
+import type { CookieHooks } from '../../src/main/services/http-transport';
+import type { OAuthService } from '../../src/main/services/oauth';
 import type { SecretCipher } from '../../src/main/services/secrets/types';
 import type { TelemetryProps, TelemetryService } from '../../src/main/services/telemetry/types';
 import type { Updater } from '../../src/main/services/update-service';
 
 const PREFIX = 'fake-cipher:';
+
+/** A cookie jar that never holds anything (HttpEngine tests that are not about cookies). */
+export const emptyJar: CookieHooks = {
+  get: () => Promise.resolve(''),
+  store: () => Promise.resolve(),
+};
+
+/** OAuth for HttpEngine tests that never refresh a token. */
+export const unusedOAuth: Pick<OAuthService, 'refresh'> = {
+  refresh: () => Promise.reject(new Error('unexpected OAuth refresh')),
+};
 
 /** Reversible "encryption" whose output never contains the plain text. */
 export class FakeCipher implements SecretCipher {
@@ -86,6 +99,10 @@ export class FakeFileDialogs {
 
   saveToFolder(files: FileToWrite[]): Promise<string | null> {
     if (this.answer !== null) this.folders.push(files);
+    return Promise.resolve(this.answer);
+  }
+
+  openFile(): Promise<string | null> {
     return Promise.resolve(this.answer);
   }
 }

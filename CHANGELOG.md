@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.2.0](https://github.com/mattncott/hubble-rest-client/compare/v0.1.1...v0.2.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* ` …)
+
+### `feat
+
+* ` …) ([766a8a6](https://github.com/mattncott/hubble-rest-client/commit/766a8a6d748363e816a4e00a2bc8acd44820d785))
+
+
+### Features
+
+* dynamic variables - generated values and values from other resp… ([#12](https://github.com/mattncott/hubble-rest-client/issues/12)) ([766a8a6](https://github.com/mattncott/hubble-rest-client/commit/766a8a6d748363e816a4e00a2bc8acd44820d785))
+* persisted window and tree state, raw deflate, streamed uploads, on-demand history, session cookies ([a0f7fde](https://github.com/mattncott/hubble-rest-client/commit/a0f7fde1e909de5e95ad4fb83ca088bc6115589b))
+* phase 2 - cURL, body and auth types, history, cookies, row ([93755d9](https://github.com/mattncott/hubble-rest-client/commit/93755d99b34aeb2e1ff335ae4bb167bdc2429c0e))
+* phase 2 - cURL, body and auth types, history, cookies, row reordering ([#10](https://github.com/mattncott/hubble-rest-client/issues/10)) ([93755d9](https://github.com/mattncott/hubble-rest-client/commit/93755d99b34aeb2e1ff335ae4bb167bdc2429c0e))
+
+
+### Bug Fixes
+
+* Change icon to correct icon ([93755d9](https://github.com/mattncott/hubble-rest-client/commit/93755d99b34aeb2e1ff335ae4bb167bdc2429c0e))
+
 ## [0.1.1](https://github.com/mattncott/hubble-rest-client/compare/v0.1.0...v0.1.1) (2026-12-14)
 
 

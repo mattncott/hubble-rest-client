@@ -138,7 +138,10 @@ describe('createHandlers', () => {
   it('writes Postman exports into the chosen folder', async () => {
     await storage.saveProject(makeProject({ name: 'API' }));
     const h = createHandlers(services);
-    expect(await h['io:exportPostman']({ includeSecrets: false })).toBe('/picked/path');
+    expect(await h['io:exportPostman']({ includeSecrets: false })).toEqual({
+      folder: '/picked/path',
+      warnings: {},
+    });
     expect(files.folders[0]?.map((f) => f.fileName)).toEqual(['API.postman_collection.json']);
   });
 
@@ -154,6 +157,21 @@ describe('createHandlers', () => {
     expect(
       await h['http:curl']({ projectId: 'p', request: makeRequest({ url: 'http://a' }) }),
     ).toBe(`curl --globoff \\\n  -X 'GET' \\\n  'http://a/'`);
+  });
+
+  it('tests a variable', async () => {
+    const h = createHandlers(services);
+    const variable = {
+      key: 'n',
+      value: '',
+      secret: false,
+      enabled: true,
+      source: { kind: 'generated', generator: 'integer', min: 4, max: 4 },
+    } as const;
+    expect(await h['vars:test']({ projectId: null, variable })).toEqual({
+      value: '4',
+      sourceTokens: [],
+    });
   });
 
   it('remembers picked files, most recent first, without duplicates', async () => {
@@ -263,6 +281,26 @@ describe('registerIpc', () => {
     expect(() => invoke('settings:get', 'file:///x', 'extra')).toThrow(
       'Invalid arguments for settings:get',
     );
+    expect(() =>
+      invoke('vars:test', 'file:///x', {
+        projectId: null,
+        variable: {
+          key: 'k',
+          value: '',
+          secret: false,
+          enabled: true,
+          source: {
+            kind: 'response',
+            requestId: '../../x',
+            from: 'body',
+            path: '$',
+            policy: 'always',
+            maxAge: 0,
+            maxAgeUnit: 'seconds',
+          },
+        },
+      }),
+    ).toThrow('Invalid arguments for vars:test');
   });
 
   it('keeps main-owned settings out of reach of the renderer', async () => {

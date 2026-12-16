@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import type { HistoryEntry, Id, OpenTab, Project, ResponseResult } from '../../shared/models';
+import type {
+  HistoryEntry,
+  Id,
+  OpenTab,
+  Project,
+  ResponseResult,
+  SourceTokens,
+} from '../../shared/models';
 import { findRequest, newId } from '../../shared/tree';
 import { api, errorText } from '../api';
 import { useUi } from './ui-store';
@@ -30,7 +37,8 @@ interface TabsState {
   cycle: (step: 1 | -1) => void;
   /** Drops tabs whose request no longer exists, and follows requests moved to another project. */
   sync: (projects: Project[]) => void;
-  send: (requestId: Id) => Promise<void>;
+  /** `copyCurl`: also copy the request exactly as sent (with its generated values) as curl. */
+  send: (requestId: Id, options?: { copyCurl?: boolean }) => Promise<void>;
   cancel: (requestId: Id) => Promise<void>;
   /** Shows a history entry for the request, or the latest response again when null. */
   viewHistory: (requestId: Id, entry: HistoryEntry | null) => void;
@@ -178,7 +186,7 @@ export const useTabs = create<TabsState>()((set, get) => {
       update(next, stillActive ? activeId : (next[0]?.requestId ?? null));
     },
 
-    async send(requestId) {
+    async send(requestId, { copyCurl = false } = {}) {
       const tab = get().tabs.find((t) => t.requestId === requestId);
       if (!tab || get().sending[requestId]) return;
       const workspace = useWorkspace.getState();
@@ -196,15 +204,17 @@ export const useTabs = create<TabsState>()((set, get) => {
         await workspace.flush();
         // Cancelled while flushing: never start the request.
         if (get().sending[requestId] !== sendId) return;
-        const response = await api().http.send({ sendId, projectId: tab.projectId, request });
-        // A cancelled send is discarded: no response and no warning.
+        const response = await api().http.send({
+          sendId,
+          projectId: tab.projectId,
+          request,
+          ...(copyCurl ? { withCurl: true } : {}),
+        });
+        // Refreshed OAuth tokens are stored on their requests even if the send was cancelled.
         const { tokens } = response;
-        if (tokens) {
-          // Refreshed OAuth tokens are stored on the request even if the send was cancelled.
-          workspace.updateRequest(tab.projectId, requestId, (r) =>
-            r.auth.type === 'oauth2' ? { ...r, auth: { ...r.auth, ...tokens } } : r,
-          );
-        }
+        if (tokens) storeTokens({ projectId: tab.projectId, requestId, tokens });
+        for (const source of response.sourceTokens ?? []) storeTokens(source);
+        // A cancelled (or superseded) send is discarded: no response, no warning, no copy.
         if (get().sending[requestId] === sendId) {
           set((s) => ({ responses: { ...s.responses, [requestId]: response } }));
           if (response.unresolved.length > 0) {
@@ -215,6 +225,7 @@ export const useTabs = create<TabsState>()((set, get) => {
                 `Unresolved variables: ${response.unresolved.map((n) => `{{${n}}}`).join(', ')}`,
               );
           }
+          if (copyCurl) await copyText(response.curl, response.curlError ?? response.error);
         }
       } catch (err) {
         useUi.getState().toast('error', `Send failed: ${errorText(err)}`);
@@ -251,21 +262,48 @@ export const useTabs = create<TabsState>()((set, get) => {
   };
 });
 
-/** Copies the request, resolved like a send, as a curl command; then sends it if asked. */
+/**
+ * Copies the request, resolved like a send, as a curl command. With `thenSend` it is sent and
+ * the command copied is the request as sent (the same generated values).
+ */
 export async function copyAsCurl(projectId: Id, requestId: Id, thenSend = false): Promise<void> {
+  if (thenSend) {
+    await useTabs.getState().send(requestId, { copyCurl: true });
+    return;
+  }
   const workspace = useWorkspace.getState();
   const project = workspace.projects.find((p) => p.id === projectId);
   const request = project && findRequest(project.items, requestId);
   if (!request) return;
   try {
     await workspace.flush(); // Variables are read from disk, as for a send.
-    const command = await api().http.curl({ projectId, request });
+    await copyText(await api().http.curl({ projectId, request }));
+  } catch (err) {
+    useUi.getState().toast('error', `Could not copy as cURL: ${errorText(err)}`);
+  }
+}
+
+/** Stores OAuth tokens a send refreshed on the request they belong to. */
+export function storeTokens({ projectId, requestId, tokens }: SourceTokens): void {
+  useWorkspace
+    .getState()
+    .updateRequest(projectId, requestId, (r) =>
+      r.auth.type === 'oauth2' ? { ...r, auth: { ...r.auth, ...tokens } } : r,
+    );
+}
+
+/** Copies a curl command; never throws (the clipboard refuses an unfocused window). */
+async function copyText(
+  command: string | undefined,
+  reason = 'the request was not sent',
+): Promise<void> {
+  try {
+    if (command === undefined) throw new Error(reason);
     await navigator.clipboard.writeText(command);
     useUi.getState().toast('success', 'Copied as cURL');
   } catch (err) {
     useUi.getState().toast('error', `Could not copy as cURL: ${errorText(err)}`);
   }
-  if (thenSend) await useTabs.getState().send(requestId);
 }
 
 /** Keep tabs in step with tree changes (deletes and cross-project moves). */

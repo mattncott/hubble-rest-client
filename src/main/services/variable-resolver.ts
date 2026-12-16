@@ -13,22 +13,56 @@ export interface ResolvedRequest {
  * multipart text values (data-model.md §3). File paths are never substituted.
  */
 export class VariableResolver {
-  resolveRequest(request: RequestDefinition, scopes: VariableScope[]): ResolvedRequest {
+  /** `dynamic`: this send's values of the dynamic variables (see `collectDynamic`). */
+  resolveRequest(
+    request: RequestDefinition,
+    scopes: VariableScope[],
+    dynamic?: ReadonlyMap<string, string>,
+  ): ResolvedRequest {
     const unresolved = new Set<string>();
-    const sub = (text: string): string => resolveTemplate(text, scopes, unresolved);
-    const subRows = (rows: KeyValue[]): KeyValue[] =>
-      rows.map((row) => (row.enabled ? { ...row, key: sub(row.key), value: sub(row.value) } : row));
-
-    const resolved: RequestDefinition = {
-      ...request,
-      url: sub(request.url),
-      params: subRows(request.params),
-      headers: subRows(request.headers),
-      auth: resolveAuth(request.auth, sub),
-      body: resolveBody(request.body, sub, subRows),
-    };
+    const resolved = mapRequestText(request, (text) =>
+      resolveTemplate(text, scopes, unresolved, dynamic),
+    );
     return { request: resolved, unresolved: [...unresolved] };
   }
+
+  /**
+   * The request as a send uses it: the OAuth fields only an interactive login needs (auth URL, scope,
+   * redirect URI) are blanked, so a dynamic variable used only there is neither sent nor reported
+   * as unresolved.
+   */
+  forSend(request: RequestDefinition): RequestDefinition {
+    return request.auth.type === 'oauth2'
+      ? { ...request, auth: { ...request.auth, authUrl: '', scope: '', redirectUri: '' } }
+      : request;
+  }
+
+  /** Every text of the request that `{{vars}}` are substituted in. */
+  templates(request: RequestDefinition): string[] {
+    const texts: string[] = [];
+    mapRequestText(request, (text) => {
+      texts.push(text);
+      return text;
+    });
+    return texts;
+  }
+}
+
+/** Applies `sub` to every part of a request that may hold `{{vars}}`. */
+function mapRequestText(
+  request: RequestDefinition,
+  sub: (text: string) => string,
+): RequestDefinition {
+  const subRows = (rows: KeyValue[]): KeyValue[] =>
+    rows.map((row) => (row.enabled ? { ...row, key: sub(row.key), value: sub(row.value) } : row));
+  return {
+    ...request,
+    url: sub(request.url),
+    params: subRows(request.params),
+    headers: subRows(request.headers),
+    auth: resolveAuth(request.auth, sub),
+    body: resolveBody(request.body, sub, subRows),
+  };
 }
 
 function resolveAuth(auth: Auth, sub: (text: string) => string): Auth {

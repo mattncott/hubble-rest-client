@@ -223,7 +223,8 @@ describe('UrlBar: send menu', () => {
     await vi.waitFor(() => {
       expect(api.http.send).toHaveBeenCalledOnce();
     });
-    expect(api.http.curl).toHaveBeenCalledTimes(2);
+    expect(api.http.send.mock.lastCall?.[0]).toMatchObject({ withCurl: true });
+    expect(api.http.curl).toHaveBeenCalledOnce();
   });
 
   it('closes the menu with Escape', () => {

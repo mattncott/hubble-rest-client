@@ -11,7 +11,15 @@ import {
   type TreeItem,
   type Variable,
 } from '../../../shared/models';
-import { copyProject, countRequests, forEachRequest, newId } from '../../../shared/tree';
+import {
+  copyProject,
+  countRequests,
+  findRequest,
+  forEachRequest,
+  newId,
+  remapSources,
+  requestIdMap,
+} from '../../../shared/tree';
 import { VARIABLE_PATTERN } from '../../../shared/variables';
 import type { StorageProvider } from '../storage/types';
 import type { TelemetryService } from '../telemetry/types';
@@ -28,6 +36,7 @@ import {
 import { addWarning, type Warnings } from './warnings';
 
 export const FILE_PATHS_CLEARED = 'File paths were cleared; pick the files again';
+export const FROM_RESPONSE_IMPORTED = 'From-response variables (send other requests automatically)';
 
 interface ParsedImport {
   kind: ImportKind;
@@ -73,11 +82,16 @@ export class ImportExportService {
     const now = new Date().toISOString();
     const copy = onConflict === 'copy';
 
-    for (const project of parsed.projects) {
-      const toSave =
-        copy && existingProjects.has(project.id)
-          ? copyProject(project, now)
-          : { ...project, updatedAt: now };
+    // Copies get new request ids: from-response variables anywhere in the import follow them.
+    const ids = new Map<Id, Id>();
+    const prepared = parsed.projects.map((project) => {
+      if (!(copy && existingProjects.has(project.id))) return { ...project, updatedAt: now };
+      const copied = copyProject(project, now);
+      for (const [from, to] of requestIdMap(project.items, copied.items)) ids.set(from, to);
+      return copied;
+    });
+    for (const project of prepared) {
+      const toSave = { ...project, variables: remapSources(project.variables, ids) };
       await this.storage.workspace.saveProject(toSave);
       // A replaced project's requests that are gone take their response history with them.
       const replaced = projects.find((p) => p.id === toSave.id);
@@ -92,11 +106,14 @@ export class ImportExportService {
       }
     }
     for (const env of parsed.environments) {
-      const toSave =
+      const renamed =
         copy && existingEnvironments.has(env.id)
           ? { ...env, id: newId(), name: `${env.name} (copy)` }
           : env;
-      await this.storage.environments.saveEnvironment(toSave);
+      await this.storage.environments.saveEnvironment({
+        ...renamed,
+        variables: remapSources(renamed.variables, ids),
+      });
     }
 
     this.telemetry.track('import', { kind: parsed.kind });
@@ -127,8 +144,13 @@ export class ImportExportService {
     return { fileName: `${name}.hubble.json`, content: json(data) };
   }
 
-  /** One collection per project plus one environment file per environment. */
-  async exportPostman(includeSecrets: boolean): Promise<ExportFile[]> {
+  /**
+   * One collection per project plus one environment file per environment, and what could not
+   * be converted (dynamic variables without a Postman equivalent).
+   */
+  async exportPostman(
+    includeSecrets: boolean,
+  ): Promise<{ files: ExportFile[]; warnings: Warnings }> {
     const [projects, environments] = await this.loadAll();
     const names = new Set<string>();
     const unique = (base: string, suffix: string): string => {
@@ -137,19 +159,21 @@ export class ImportExportService {
       names.add(name.toLowerCase());
       return name;
     };
+    const warnings: Warnings = {};
     this.telemetry.track('export', { kind: 'postman' });
-    return [
+    const files = [
       ...projects.map((p) => ({
         fileName: unique(safeFileName(p.name), '.postman_collection.json'),
         content: json(
-          exportCollection(stripFilePaths(includeSecrets ? p : redactProject(p)).project),
+          exportCollection(stripFilePaths(includeSecrets ? p : redactProject(p)).project, warnings),
         ),
       })),
       ...environments.map((e) => ({
         fileName: unique(safeFileName(e.name), '.postman_environment.json'),
-        content: json(exportEnvironment(includeSecrets ? e : redactEnvironment(e))),
+        content: json(exportEnvironment(includeSecrets ? e : redactEnvironment(e), warnings)),
       })),
     ];
+    return { files, warnings };
   }
 
   private loadAll(): Promise<[Project[], Environment[]]> {
@@ -168,6 +192,21 @@ export function parseImport(text: string): ParsedImport {
     for (const name of cleared) addWarning(parsed.warnings, FILE_PATHS_CLEARED, name);
     return project;
   });
+  // Imported variables can make a send send other requests: say which, so it is not a surprise.
+  const requestName = (id: Id): string =>
+    projects.map((p) => findRequest(p.items, id)).find(Boolean)?.name ??
+    'a request not in this file';
+  for (const owner of [...projects, ...parsed.environments]) {
+    for (const v of owner.variables) {
+      if (v.source?.kind === 'response') {
+        addWarning(
+          parsed.warnings,
+          FROM_RESPONSE_IMPORTED,
+          `${owner.name}: ${v.key} → ${requestName(v.source.requestId)}`,
+        );
+      }
+    }
+  }
   return { ...parsed, projects };
 }
 

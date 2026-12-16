@@ -9,6 +9,7 @@ import {
   type Auth,
   type Body,
   type Environment,
+  type GeneratorType,
   type KeyValue,
   type MultipartField,
   type Project,
@@ -17,6 +18,7 @@ import {
   type TreeItem,
   type Variable,
 } from '../../../shared/models';
+import { DEFAULT_INTEGER_RANGE } from '../../../shared/dynamic';
 import { buildQuery, isLoopbackHttpUrl, splitUrl } from '../../../shared/url';
 import { addWarning, type Warnings } from './warnings';
 
@@ -335,7 +337,7 @@ function convertVariable(raw: unknown): Variable[] {
 
 // ── Export ──────────────────────────────────────────────────────────────
 
-export function exportCollection(project: Project): Json {
+export function exportCollection(project: Project, warnings: Warnings = {}): Json {
   const exportItems = (items: TreeItem[]): Json[] =>
     items.map((item) =>
       item.kind === 'folder'
@@ -347,25 +349,68 @@ export function exportCollection(project: Project): Json {
     item: exportItems(project.items),
     variable: project.variables.map((v) => ({
       key: v.key,
-      value: v.value,
+      value: exportVariableValue(v, project.name, warnings),
       type: v.secret ? 'secret' : 'default',
       ...(v.enabled ? {} : { disabled: true }),
     })),
   };
 }
 
-export function exportEnvironment(env: Environment): Json {
+export function exportEnvironment(env: Environment, warnings: Warnings = {}): Json {
   return {
     id: env.id,
     name: env.name,
     values: env.variables.map((v) => ({
       key: v.key,
-      value: v.value,
+      value: exportVariableValue(v, env.name, warnings),
       type: v.secret ? 'secret' : 'default',
       enabled: v.enabled,
     })),
     _postman_variable_scope: 'environment',
   };
+}
+
+/** Generators with a Postman dynamic variable of the same meaning. */
+const POSTMAN_GENERATORS: Partial<Record<GeneratorType, string>> = {
+  uuid: '$guid',
+  timestamp: '$timestamp',
+  firstName: '$randomFirstName',
+  lastName: '$randomLastName',
+  fullName: '$randomFullName',
+  email: '$randomEmail',
+  phone: '$randomPhoneNumber',
+  street: '$randomStreetAddress',
+  city: '$randomCity',
+  country: '$randomCountry',
+  company: '$randomCompanyName',
+  boolean: '$randomBoolean',
+  word: '$randomLoremWord',
+  sentence: '$randomLoremSentence',
+};
+
+export const DYNAMIC_EXPORTED_EMPTY = 'Dynamic variables exported empty (no Postman equivalent)';
+
+/** A dynamic variable becomes its Postman dynamic variable, or empty with a warning. */
+function exportVariableValue(v: Variable, owner: string, warnings: Warnings): string {
+  const { source } = v;
+  if (!source) return v.value;
+  if (source.kind === 'generated') {
+    const isoNow =
+      source.generator === 'datetime' && !source.format && source.utc !== false && !source.offset;
+    // Postman's $randomInt is 0–1000, the integer generator's default range.
+    const defaultInt =
+      source.generator === 'integer' &&
+      (source.min ?? DEFAULT_INTEGER_RANGE.min) === 0 &&
+      (source.max ?? DEFAULT_INTEGER_RANGE.max) === 1000;
+    const name = isoNow
+      ? '$isoTimestamp'
+      : defaultInt
+        ? '$randomInt'
+        : POSTMAN_GENERATORS[source.generator];
+    if (name) return `{{${name}}}`;
+  }
+  addWarning(warnings, DYNAMIC_EXPORTED_EMPTY, `${owner}: ${v.key}`);
+  return '';
 }
 
 function exportRequest(req: RequestDefinition): Json {

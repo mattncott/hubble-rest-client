@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { makeFolder, makeProject, makeRequest } from '../../test/support/builders';
+import { makeFolder, makeProject, makeRequest, variable } from '../../test/support/builders';
 import type { TreeItem } from './models';
 import {
   cloneWithNewIds,
@@ -106,5 +106,38 @@ describe('tree helpers', () => {
     expect(copy.id).not.toBe(project.id);
     expect(findItem(copy.items, deep.id)).toBeUndefined();
     expect(countRequests(copy.items)).toBe(2);
+  });
+
+  it('copyProject points from-response variables at the copied requests', () => {
+    const { items, deep } = sample();
+    const response = (requestId: string) =>
+      ({
+        kind: 'response',
+        requestId,
+        from: 'body',
+        path: '$.id',
+        policy: 'always',
+        maxAge: 0,
+        maxAgeUnit: 'seconds',
+      }) as const;
+    const project = makeProject({
+      items,
+      variables: [
+        variable('mine', '', { source: response(deep.id) }),
+        variable('elsewhere', '', { source: response('other-project-request') }),
+        variable('gen', '', { source: { kind: 'generated', generator: 'uuid' } }),
+        variable('plain', 'x'),
+      ],
+    });
+    const copy = copyProject(project, '2026-02-02T00:00:00.000Z');
+    const [mine, elsewhere, gen, plain] = copy.variables;
+    const copiedId = mine?.source?.kind === 'response' ? mine.source.requestId : '';
+    expect(copiedId).not.toBe(deep.id);
+    expect(findRequest(copy.items, copiedId)?.name).toBe('deep');
+    expect(elsewhere).toEqual(project.variables[1]);
+    expect(gen).toEqual(project.variables[2]);
+    expect(plain).toEqual(project.variables[3]);
+    // The original is untouched.
+    expect(project.variables[0]?.source).toMatchObject({ requestId: deep.id });
   });
 });

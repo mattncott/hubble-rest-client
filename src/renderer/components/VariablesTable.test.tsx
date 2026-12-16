@@ -60,3 +60,97 @@ describe('VariablesTable', () => {
     expect(screen.getByTestId('vars-row-0-drag')).toHaveProperty('draggable', true);
   });
 });
+
+describe('VariablesTable: dynamic variables', () => {
+  const uuid: Variable = {
+    key: 'id',
+    value: 'kept',
+    secret: true,
+    enabled: true,
+    source: { kind: 'generated', generator: 'uuid' },
+  };
+
+  function setupDynamic(initial: Variable[]) {
+    let current = initial;
+    const onChange = vi.fn((next: Variable[]) => {
+      current = next;
+      view.rerender(<VariablesTable rows={current} onChange={onChange} testId="vars" />);
+    });
+    const view = render(<VariablesTable rows={current} onChange={onChange} testId="vars" />);
+    return () => current;
+  }
+
+  it('switches the kind, opening the editor, and back to static keeping the value', () => {
+    const rowsNow = setupDynamic([{ key: 'host', value: 'x.test', secret: false, enabled: true }]);
+    fireEvent.change(screen.getByTestId('vars-row-0-kind'), { target: { value: 'generated' } });
+    expect(rowsNow()[0]?.source).toEqual({ kind: 'generated', generator: 'uuid' });
+    expect(screen.getByTestId('dynamic-editor')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('dynamic-generator'), { target: { value: 'integer' } });
+    expect(screen.getByTestId('vars-row-0-dynamic').textContent).toBe('Random integer · 0–1000');
+    fireEvent.click(screen.getByTestId('dynamic-done'));
+    expect(screen.queryByTestId('dynamic-editor')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('vars-row-0-kind'), { target: { value: 'static' } });
+    expect(rowsNow()[0]).toEqual({ key: 'host', value: 'x.test', secret: false, enabled: true });
+
+    fireEvent.change(screen.getByTestId('vars-row-0-kind'), { target: { value: 'response' } });
+    const summary = screen.getByTestId('vars-row-0-dynamic');
+    expect(summary.textContent).toBe('No request picked → $ · when expired 5m');
+    expect(summary.getAttribute('title')).toBe(summary.textContent);
+  });
+
+  it('shows a summary instead of a (secret) value and opens the editor on click', () => {
+    setupDynamic([uuid]);
+    expect(screen.queryByTestId('vars-row-0-value')).toBeNull();
+    expect(screen.queryByTestId('vars-row-0-reveal')).toBeNull();
+    fireEvent.click(screen.getByTestId('vars-row-0-dynamic'));
+    expect(screen.getByTestId('dynamic-editor')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('vars-row-0-delete'));
+    expect(screen.queryByTestId('dynamic-editor')).toBeNull();
+  });
+
+  it('adds a dynamic variable from the blank row', () => {
+    const rowsNow = setupDynamic([]);
+    fireEvent.change(screen.getByTestId('vars-row-0-kind'), { target: { value: 'generated' } });
+    expect(rowsNow()).toEqual([
+      {
+        key: '',
+        value: '',
+        secret: false,
+        enabled: true,
+        source: { kind: 'generated', generator: 'uuid' },
+      },
+    ]);
+  });
+});
+
+describe('VariablesTable: deleted source request', () => {
+  it('says the source request was deleted', () => {
+    render(
+      <VariablesTable
+        rows={[
+          {
+            key: 't',
+            value: '',
+            secret: false,
+            enabled: true,
+            source: {
+              kind: 'response',
+              requestId: 'gone',
+              from: 'body',
+              path: '$.id',
+              policy: 'always',
+              maxAge: 0,
+              maxAgeUnit: 'seconds',
+            },
+          },
+        ]}
+        onChange={vi.fn()}
+        testId="vars"
+      />,
+    );
+    expect(screen.getByTestId('vars-row-0-dynamic').textContent).toBe(
+      'Deleted request → $.id · always',
+    );
+  });
+});

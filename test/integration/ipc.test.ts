@@ -161,6 +161,50 @@ describe('IPC through compose()', () => {
     expect(await call('http:cancel', 'send-1')).toBeUndefined();
   });
 
+  it('sends a source request for a from-response variable, recording it in its history', async () => {
+    const source = makeRequest({ id: 'source', name: 'Source', url: `${server.url}/echo?v=1` });
+    const project = makeProject({
+      id: 'p',
+      items: [source],
+      variables: [
+        {
+          key: 'm',
+          value: '',
+          secret: false,
+          enabled: true,
+          source: {
+            kind: 'response',
+            requestId: 'source',
+            from: 'body',
+            path: '$.url',
+            policy: 'expired',
+            maxAge: 1,
+            maxAgeUnit: 'hours',
+          },
+        },
+      ],
+    });
+    await call('workspace:save', project);
+    const result = (await call('http:send', {
+      sendId: 'send-1',
+      projectId: 'p',
+      request: makeRequest({
+        url: `${server.url}/echo`,
+        headers: [{ key: 'X-From', value: '{{m}}', enabled: true }],
+      }),
+      withCurl: true,
+    })) as ResponseResult;
+    expect((JSON.parse(result.bodyText) as EchoBody).headers['x-from']).toBe('/echo?v=1');
+    expect(result.curl).toContain(`-H 'X-From: /echo?v=1'`);
+    const history = (await call('history:list', 'source')) as HistorySummary[];
+    expect(history).toHaveLength(1);
+    expect(await call('vars:test', { projectId: 'p', variable: project.variables[0] })).toEqual({
+      value: '/echo?v=1',
+      sourceTokens: [],
+    });
+    expect((await call('history:list', 'source')) as HistorySummary[]).toHaveLength(1);
+  });
+
   it('imports, then exports through the file dialog seam', async () => {
     const text = JSON.stringify({ name: 'Imported', values: [] });
     expect(await call('io:inspect', text)).toEqual({ kind: 'postman-environment', conflicts: [] });
@@ -171,7 +215,10 @@ describe('IPC through compose()', () => {
     expect(await call('io:exportHubble', { projectId: null, includeSecrets: false })).toBe(
       '/picked/path',
     );
-    expect(await call('io:exportPostman', { includeSecrets: false })).toBe('/picked/path');
+    expect(await call('io:exportPostman', { includeSecrets: false })).toEqual({
+      folder: '/picked/path',
+      warnings: {},
+    });
     expect(await call('http:saveBody', { base64: 'AA==', fileName: 'x.bin' })).toBe('/picked/path');
     expect(files.saved.map((s) => s.file.fileName)).toEqual(['hubble-export.hubble.json', 'x.bin']);
     expect(files.folders[0]?.map((f) => f.fileName)).toEqual(['Imported.postman_environment.json']);

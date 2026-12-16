@@ -12,13 +12,14 @@ import type { HubbleExport, Project } from '../../../shared/models';
 import { buildHubbleExport } from './hubble';
 import {
   FILE_PATHS_CLEARED,
+  FROM_RESPONSE_IMPORTED,
   ImportExportService,
   parseImport,
   redactEnvironment,
   redactProject,
   stripFilePaths,
 } from './import-export-service';
-import { POSTMAN_SCHEMA_V21 } from './postman';
+import { DYNAMIC_EXPORTED_EMPTY, POSTMAN_SCHEMA_V21 } from './postman';
 
 let storage: InMemoryStorage;
 let telemetry: RecordingTelemetry;
@@ -259,7 +260,7 @@ describe('file paths', () => {
     await storage.saveProject(withFiles());
     for (const includeSecrets of [true, false]) {
       expect((await service.exportHubble(null, includeSecrets)).content).not.toMatch(/a\.bin|home/);
-      const postman = await service.exportPostman(includeSecrets);
+      const postman = (await service.exportPostman(includeSecrets)).files;
       expect(postman.map((f) => f.content).join()).not.toMatch(/a\.bin|home/);
     }
   });
@@ -301,7 +302,7 @@ describe('file paths', () => {
     );
     for (const includeSecrets of [true, false]) {
       expect((await service.exportHubble(null, includeSecrets)).content).not.toContain('home');
-      const postman = await service.exportPostman(includeSecrets);
+      const postman = (await service.exportPostman(includeSecrets)).files;
       expect(postman.map((f) => f.content).join()).not.toContain('home');
     }
   });
@@ -354,7 +355,8 @@ describe('ImportExportService.exportPostman', () => {
       makeEnvironment({ name: 'Dev', variables: [variable('k', 's', { secret: true })] }),
     );
 
-    const files = await service.exportPostman(false);
+    const { files, warnings } = await service.exportPostman(false);
+    expect(warnings).toEqual({});
     expect(files.map((f) => f.fileName)).toEqual([
       'My_ API_.postman_collection.json',
       'my_ api_ (2).postman_collection.json',
@@ -365,7 +367,205 @@ describe('ImportExportService.exportPostman', () => {
     expect(env.values[0]?.value).toBe('');
     expect(telemetry.events.at(-1)).toEqual({ event: 'export', props: { kind: 'postman' } });
 
-    const withSecrets = await service.exportPostman(true);
+    const withSecrets = (await service.exportPostman(true)).files;
     expect(withSecrets[3]?.content).toContain('"value": "s"');
+  });
+});
+
+describe('ImportExportService.exportPostman dynamic variables', () => {
+  it('maps generators to Postman dynamic variables and warns about the rest', async () => {
+    await storage.saveProject(
+      makeProject({
+        name: 'API',
+        variables: [
+          variable('id', '', { source: { kind: 'generated', generator: 'uuid' } }),
+          variable('ts', '', { source: { kind: 'generated', generator: 'timestamp' } }),
+          variable('first', '', { source: { kind: 'generated', generator: 'firstName' } }),
+          variable('now', '', { source: { kind: 'generated', generator: 'datetime' } }),
+          variable('ms', '', { source: { kind: 'generated', generator: 'timestampMs' } }),
+          variable('day', '', {
+            source: { kind: 'generated', generator: 'datetime', format: 'yyyy' },
+          }),
+        ],
+      }),
+    );
+    await storage.saveEnvironment(
+      makeEnvironment({
+        name: 'Dev',
+        variables: [
+          variable('token', 'old', {
+            secret: true,
+            source: {
+              kind: 'response',
+              requestId: 'r1',
+              from: 'body',
+              path: '$.token',
+              policy: 'always',
+              maxAge: 0,
+              maxAgeUnit: 'seconds',
+            },
+          }),
+        ],
+      }),
+    );
+    const { files, warnings } = await service.exportPostman(true);
+    const collection = JSON.parse(files[0]?.content ?? '') as {
+      variable: { key: string; value: string }[];
+    };
+    expect(collection.variable.map((v) => v.value)).toEqual([
+      '{{$guid}}',
+      '{{$timestamp}}',
+      '{{$randomFirstName}}',
+      '{{$isoTimestamp}}',
+      '',
+      '',
+    ]);
+    const env = JSON.parse(files[1]?.content ?? '') as { values: { value: string }[] };
+    expect(env.values[0]?.value).toBe('');
+    expect(warnings).toEqual({ [DYNAMIC_EXPORTED_EMPTY]: ['API: ms', 'API: day', 'Dev: token'] });
+  });
+
+  it('imports a colliding project as a copy whose sources use the copied requests', async () => {
+    const login = makeRequest({ name: 'Login' });
+    const project = makeProject({
+      items: [login],
+      variables: [
+        variable('t', '', {
+          source: {
+            kind: 'response',
+            requestId: login.id,
+            from: 'body',
+            path: '$.token',
+            policy: 'never',
+            maxAge: 0,
+            maxAgeUnit: 'seconds',
+          },
+        }),
+      ],
+    });
+    await storage.saveProject(project);
+    const { content } = await service.exportHubble(project.id, true);
+    await service.import(content, 'copy');
+    const copy = (await storage.listProjects()).find((p) => p.id !== project.id);
+    const copiedLogin = copy?.items[0];
+    expect(copiedLogin?.id).not.toBe(login.id);
+    expect(copy?.variables[0]?.source).toMatchObject({ requestId: copiedLogin?.id });
+  });
+
+  it('round-trips dynamic variables through a Hubble export', async () => {
+    const project = makeProject({
+      variables: [
+        variable('n', '', {
+          source: { kind: 'generated', generator: 'integer', min: 1, max: 6 },
+        }),
+        variable('t', '', {
+          secret: true,
+          source: {
+            kind: 'response',
+            requestId: 'req-1',
+            from: 'header',
+            path: 'X-Token',
+            policy: 'expired',
+            maxAge: 5,
+            maxAgeUnit: 'minutes',
+          },
+        }),
+      ],
+    });
+    await storage.saveProject(project);
+    const { content } = await service.exportHubble(project.id, false);
+    await storage.deleteProject(project.id);
+    await service.import(content, 'replace');
+    const [imported] = await storage.listProjects();
+    expect(imported?.variables).toEqual([
+      project.variables[0],
+      { ...project.variables[1], value: '' },
+    ]);
+  });
+});
+
+describe('ImportExportService dynamic variable review fixes', () => {
+  const fromResponse = (requestId: string) =>
+    ({
+      kind: 'response',
+      requestId,
+      from: 'body',
+      path: '$.token',
+      policy: 'always',
+      maxAge: 0,
+      maxAgeUnit: 'seconds',
+    }) as const;
+
+  it('maps the default integer range to $randomInt', async () => {
+    await storage.saveProject(
+      makeProject({
+        variables: [
+          variable('n', '', { source: { kind: 'generated', generator: 'integer' } }),
+          variable('m', '', {
+            source: { kind: 'generated', generator: 'integer', min: 0, max: 1000 },
+          }),
+          variable('d', '', { source: { kind: 'generated', generator: 'integer', max: 9 } }),
+        ],
+      }),
+    );
+    const { files, warnings } = await service.exportPostman(false);
+    const collection = JSON.parse(files[0]?.content ?? '') as { variable: { value: string }[] };
+    expect(collection.variable.map((v) => v.value)).toEqual([
+      '{{$randomInt}}',
+      '{{$randomInt}}',
+      '',
+    ]);
+    expect(Object.values(warnings).flat()).toEqual(['Project: d']);
+  });
+
+  it('warns about from-response variables, naming their source request', () => {
+    const login = makeRequest({ id: 'login', name: 'Login' });
+    const text = JSON.stringify(
+      buildHubbleExport(
+        [
+          makeProject({
+            name: 'API',
+            items: [login],
+            variables: [variable('token', '', { source: fromResponse('login') })],
+          }),
+        ],
+        [
+          makeEnvironment({
+            name: 'Dev',
+            variables: [
+              variable('t', '', { source: fromResponse('gone') }),
+              variable('plain', 'x'),
+            ],
+          }),
+        ],
+        '1',
+      ),
+    );
+    expect(parseImport(text).warnings).toEqual({
+      [FROM_RESPONSE_IMPORTED]: ['API: token → Login', 'Dev: t → a request not in this file'],
+    });
+  });
+
+  it('points environment sources at the copied requests on a copy import', async () => {
+    const login = makeRequest({ id: 'login', name: 'Login' });
+    const project = makeProject({ id: 'p1', items: [login] });
+    const env = makeEnvironment({
+      id: 'e1',
+      variables: [variable('t', '', { source: fromResponse('login') })],
+    });
+    const text = JSON.stringify(buildHubbleExport([project], [env], '1'));
+    await service.import(text, 'replace');
+    await service.import(text, 'copy');
+    const projects = await storage.listProjects();
+    const copied = projects.find((p) => p.id !== 'p1');
+    const copiedLogin = copied?.items[0]?.id;
+    expect(copiedLogin).toBeDefined();
+    expect(copiedLogin).not.toBe('login');
+    const environments = await storage.listEnvironments();
+    const sources = environments.map((e) => e.variables[0]?.source);
+    expect(sources).toEqual([
+      fromResponse('login'), // The original, untouched.
+      fromResponse(copiedLogin ?? ''),
+    ]);
   });
 });

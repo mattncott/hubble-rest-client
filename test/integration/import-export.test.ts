@@ -197,7 +197,7 @@ describe('Postman environment file', () => {
   it('round-trips through exportPostman with secrets included', async () => {
     await service.import(await fixture(ENV), 'replace');
     const before = await storage.listEnvironments();
-    const files = await service.exportPostman(true);
+    const { files } = await service.exportPostman(true);
     expect(files.map((f) => f.fileName)).toEqual(['Staging.postman_environment.json']);
 
     const target = new InMemoryStorage();
@@ -234,7 +234,7 @@ describe('Hubble export', () => {
   it('round-trips a Postman collection exported by Hubble and imported back', async () => {
     await service.import(await fixture(V21), 'replace');
     const [original] = await storage.listProjects();
-    const [file] = await service.exportPostman(true);
+    const [file] = (await service.exportPostman(true)).files;
 
     const target = new InMemoryStorage();
     await new ImportExportService(target, '1', new RecordingTelemetry()).import(
@@ -382,7 +382,7 @@ describe('Postman: phase 2 auth and body types', () => {
     await storage.saveProject(withPaths);
 
     for (const includeSecrets of [true, false]) {
-      const [collection] = await service.exportPostman(includeSecrets);
+      const [collection] = (await service.exportPostman(includeSecrets)).files;
       const hubble = await service.exportHubble(project.id, includeSecrets);
       for (const content of [collection?.content ?? '', hubble.content]) {
         expect(content).not.toContain('/home/me');

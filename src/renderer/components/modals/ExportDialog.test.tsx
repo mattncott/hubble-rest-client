@@ -48,7 +48,7 @@ describe('ExportDialog', () => {
   });
 
   it('exports to Postman', async () => {
-    api.io.exportPostman.mockResolvedValue('C:/out');
+    api.io.exportPostman.mockResolvedValue({ folder: 'C:/out', warnings: {} });
     render(<ExportDialog />);
     fireEvent.click(screen.getByTestId('export-postman'));
     fireEvent.click(screen.getByTestId('export-hubble-project'));
@@ -59,6 +59,21 @@ describe('ExportDialog', () => {
       expect(toasts()).toEqual(['success: Exported to C:/out']);
     });
     expect(api.io.exportPostman).toHaveBeenCalledWith({ includeSecrets: false });
+  });
+
+  it('lists what Postman cannot express in the export toast', async () => {
+    api.io.exportPostman.mockResolvedValue({
+      folder: 'C:/out',
+      warnings: { 'Dynamic variables exported empty': ['API: token', 'Dev: when'] },
+    });
+    render(<ExportDialog />);
+    fireEvent.click(screen.getByTestId('export-postman'));
+    fireEvent.click(screen.getByTestId('export-run'));
+    await waitFor(() => {
+      expect(toasts()).toEqual([
+        'warning: Exported to C:/out. Dynamic variables exported empty: API: token, Dev: when',
+      ]);
+    });
   });
 
   it('reports a failed export', async () => {

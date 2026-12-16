@@ -55,6 +55,8 @@ export function createHandlers(s: Services): IpcHandlers {
       return path;
     },
 
+    'vars:test': ({ projectId, variable }) => s.http.testVariable(projectId, variable),
+
     'oauth:getToken': async (args) => {
       const { auth } = (await s.http.resolve(args)).request;
       if (auth.type !== 'oauth2') throw new Error('The request does not use OAuth 2.0');
@@ -91,8 +93,11 @@ export function createHandlers(s: Services): IpcHandlers {
       s.files.saveFile(await s.io.exportHubble(projectId, includeSecrets), [
         { name: 'Hubble export', extensions: ['json'] },
       ]),
-    'io:exportPostman': async ({ includeSecrets }) =>
-      s.files.saveToFolder(await s.io.exportPostman(includeSecrets)),
+    'io:exportPostman': async ({ includeSecrets }) => {
+      const { files, warnings } = await s.io.exportPostman(includeSecrets);
+      const folder = await s.files.saveToFolder(files);
+      return folder === null ? null : { folder, warnings };
+    },
 
     'updates:getState': () => s.updates.getState(),
     'updates:check': async () => {

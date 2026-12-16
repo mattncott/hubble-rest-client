@@ -10,6 +10,7 @@ import {
   requestSchema,
   settingsPatchSchema,
   settingsSchema,
+  variableSchema,
 } from './schemas';
 
 describe('entity schemas', () => {
@@ -38,6 +39,53 @@ describe('entity schemas', () => {
 
   it('rejects an environment colour that is not #rrggbb', () => {
     expect(environmentSchema.safeParse(makeEnvironment({ color: 'red' })).success).toBe(false);
+  });
+});
+
+describe('variableSchema', () => {
+  const response = {
+    kind: 'response',
+    requestId: 'req-1',
+    from: 'body',
+    path: '$.id',
+    policy: 'expired',
+    maxAge: 5,
+    maxAgeUnit: 'minutes',
+  } as const;
+  const base = { key: 'k', value: '', secret: false, enabled: true };
+
+  it('accepts static, generated and from-response variables unchanged', () => {
+    for (const v of [
+      base,
+      { ...base, source: { kind: 'generated', generator: 'uuid' } },
+      {
+        ...base,
+        source: {
+          kind: 'generated',
+          generator: 'datetime',
+          format: 'yyyy',
+          utc: false,
+          offset: -2,
+          offsetUnit: 'hours',
+        },
+      },
+      { ...base, source: response },
+      { ...base, source: { ...response, requestId: '' } },
+    ]) {
+      expect(variableSchema.parse(v)).toEqual(v);
+    }
+  });
+
+  it.each([
+    ['an unknown kind', { kind: 'script' }],
+    ['an unknown generator', { kind: 'generated', generator: 'faker' }],
+    ['a fractional bound', { kind: 'generated', generator: 'integer', min: 1.5 }],
+    ['a huge bound', { kind: 'generated', generator: 'integer', max: 1e15 }],
+    ['a source id outside the id pattern', { ...response, requestId: '../x' }],
+    ['an unknown policy', { ...response, policy: 'sometimes' }],
+    ['a negative max age', { ...response, maxAge: -1 }],
+  ])('rejects %s', (_label, source) => {
+    expect(variableSchema.safeParse({ ...base, source }).success).toBe(false);
   });
 });
 
@@ -89,6 +137,53 @@ describe('ipcArgSchemas', () => {
     expect(schema.safeParse([{ base64: 'aGk=', fileName: 'a.bin' }]).success).toBe(true);
     expect(schema.safeParse([{ base64: 'not base64!', fileName: 'a.bin' }]).success).toBe(false);
     expect(schema.safeParse([{ base64: 'aGk=', fileName: '' }]).success).toBe(false);
+  });
+
+  it('validates vars:test: project id, variable and source; strips extra fields', () => {
+    const schema = ipcArgSchemas['vars:test'];
+    const response = {
+      kind: 'response',
+      requestId: 'req-1',
+      from: 'body',
+      path: '$',
+      policy: 'always',
+      maxAge: 0,
+      maxAgeUnit: 'seconds',
+    };
+    const v = { key: 'k', value: '', secret: true, enabled: true };
+    const generated = { ...v, source: { kind: 'generated', generator: 'uuid' } };
+    expect(schema.parse([{ projectId: null, variable: generated }])).toEqual([
+      { projectId: null, variable: generated },
+    ]);
+    expect(schema.safeParse([{ projectId: 'p1', variable: v }]).success).toBe(true);
+    for (const bad of [
+      { projectId: '../p', variable: v },
+      { projectId: undefined, variable: v },
+      { projectId: null, variable: { ...v, source: { ...response, requestId: 'a/b' } } },
+      { projectId: null, variable: { ...v, source: { ...response, requestId: 'x'.repeat(101) } } },
+      { projectId: null, variable: { ...v, source: { kind: 'generated', generator: 'eval' } } },
+      { projectId: null, variable: { ...v, source: { ...response, from: 'cookie' } } },
+      { projectId: null, variable: { ...v, source: { ...response, maxAge: 1.5 } } },
+      { projectId: null, variable: { ...v, source: { ...response, path: 'x'.repeat(1001) } } },
+      { projectId: null, variable: { ...v, source: { kind: 'generated' } } },
+      { projectId: null, variable: { ...v, source: null } },
+    ]) {
+      expect(schema.safeParse([bad]).success).toBe(false);
+    }
+    expect(schema.safeParse([{ projectId: null, variable: v }, 'extra']).success).toBe(false);
+    // Unknown fields (including another kind's) are dropped, not passed to main.
+    const [parsed] = schema.parse([
+      {
+        projectId: null,
+        variable: {
+          ...v,
+          evil: 1,
+          source: { kind: 'generated', generator: 'uuid', requestId: 'r', script: 'x' },
+        },
+        extra: true,
+      },
+    ]);
+    expect(parsed).toEqual({ projectId: null, variable: generated });
   });
 
   it('only allows the two import conflict modes', () => {

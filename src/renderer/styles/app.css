@@ -1500,3 +1500,23 @@ input[type='radio'] {
 .toast-error {
   border-left-color: var(--status-5xx);
 }
+
+/* ── Dynamic variables ─────────────────────────────────────────────── */
+
+.form-grid > .span-all {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.row-inline > .input,
+.row-inline > .select {
+  flex: 1;
+  min-width: 0;
+}
+
+.dynamic-result {
+  margin-right: auto;
+  align-self: center;
+  overflow-wrap: anywhere;
+  user-select: text;
+}

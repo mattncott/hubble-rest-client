@@ -7,6 +7,7 @@ import {
   MAX_HISTORY_BODY_BYTES,
   MAX_PICKED_FILES,
   MAX_RESPONSE_BYTES,
+  MAX_SOURCE_DEPTH,
 } from '../../shared/constants';
 import { toCurl, type PreparedBody } from '../../shared/curl';
 import type { RequestArgs, SendRequestArgs } from '../../shared/ipc-contract';
@@ -14,14 +15,21 @@ import {
   RAW_CONTENT_TYPES,
   STANDARD_METHODS,
   type HistoryEntry,
+  type Id,
+  type MaxAgeUnit,
   type OAuthTokens,
+  type ResponseSource,
   type RequestDefinition,
   type ResponseResult,
   type Settings,
+  type SourceTokens,
+  type Variable,
 } from '../../shared/models';
-import { newId } from '../../shared/tree';
+import { findRequest, newId } from '../../shared/tree';
 import { buildUrl } from '../../shared/url';
-import type { VariableScope } from '../../shared/variables';
+import { collectDynamic, type VariableScope } from '../../shared/variables';
+import { generate } from './dynamic/generators';
+import { queryJsonPath, stringifyValue } from './dynamic/jsonpath';
 import {
   deleteHeader,
   getHeader,
@@ -43,6 +51,64 @@ const TIMEOUT = 'timeout';
 const REFRESH_SKEW_MS = 30_000;
 /** Never stored in history: they are session credentials. */
 const UNSTORED_RESPONSE_HEADERS = ['set-cookie', 'set-cookie2'];
+
+const MAX_AGE_UNIT_MS: Record<MaxAgeUnit, number> = {
+  seconds: 1000,
+  minutes: 60_000,
+  hours: 3_600_000,
+};
+
+/** How dynamic variables are resolved for one send, shared with its nested source sends. */
+export interface DynamicContext {
+  /** `send` sends source requests as their policy says; `preview` (Copy as cURL) never sends. */
+  mode: 'send' | 'preview';
+  signal: AbortSignal;
+  /** Requests being sent for this resolution, outermost first (cycle guard). */
+  chain: Id[];
+  /** How many source sends deep this resolution is (0: the send itself, or a Test). */
+  depth: number;
+  /** Source requests sent during this send: every variable reuses them. Shared by reference. */
+  responses: Map<Id, Promise<ResponseResult>>;
+  /** OAuth tokens refreshed by source sends, for the renderer to store. Shared by reference. */
+  sourceTokens: SourceTokens[];
+}
+
+function newContext(
+  mode: DynamicContext['mode'],
+  signal: AbortSignal,
+  chain: Id[],
+): DynamicContext {
+  return { mode, signal, chain, depth: 0, responses: new Map(), sourceTokens: [] };
+}
+
+type SourceResponse = Pick<
+  ResponseResult,
+  'status' | 'statusText' | 'headers' | 'bodyText' | 'error'
+>;
+
+function isOk(response: SourceResponse): boolean {
+  return response.error === undefined && response.status >= 200 && response.status < 300;
+}
+
+/** The value a from-response variable takes from a response; throws a readable reason. */
+export function extractValue(response: SourceResponse, source: ResponseSource): string {
+  if (source.from === 'header') {
+    const name = source.path.trim().toLowerCase();
+    const header = response.headers.find(([key]) => key.toLowerCase() === name);
+    if (!header) throw new Error(`the response has no header "${source.path.trim()}"`);
+    return header[1];
+  }
+  let doc: unknown;
+  try {
+    doc = JSON.parse(response.bodyText);
+  } catch {
+    throw new Error('the response body is not JSON');
+  }
+  const path = source.path.trim() || '$';
+  const matches = queryJsonPath(doc, path);
+  if (matches.length === 0) throw new Error(`JSONPath ${path} matched nothing`);
+  return stringifyValue(matches[0]);
+}
 
 const TEXT_TYPE =
   /^text\/|[+/](json|xml|javascript|ecmascript|x-www-form-urlencoded)\b|^application\/(graphql|yaml|x-yaml|toml)/i;
@@ -70,29 +136,98 @@ export class HttpEngine {
     return this.recording;
   }
 
-  /** Substitutes variables using the project's and the active environment's scopes. */
-  async resolve({
-    projectId,
-    request,
-  }: RequestArgs): Promise<ResolvedRequest & { settings: Settings }> {
+  /**
+   * Substitutes variables using the project's and the active environment's scopes. Dynamic
+   * variables are generated, or taken from source responses as `ctx` allows (by default the
+   * last known response only: nothing is sent).
+   */
+  async resolve(
+    { projectId, request }: RequestArgs,
+    ctx: DynamicContext = newContext('preview', new AbortController().signal, []),
+  ): Promise<ResolvedRequest & { settings: Settings }> {
     const settings = await this.storage.settings.getSettings();
     const scopes = await this.scopesFor(projectId, settings.activeEnvironmentId);
-    return { ...this.resolver.resolveRequest(request, scopes), settings };
+    const used = ctx.mode === 'send' ? this.resolver.forSend(request) : request;
+    const dynamic = await this.dynamicValues(this.resolver.templates(used), scopes, ctx);
+    return { ...this.resolver.resolveRequest(used, scopes, dynamic), settings };
   }
 
-  /** The request exactly as `send` would build it, as a curl command (files are not read). */
+  /**
+   * The request exactly as `send` would build it, as a curl command (files are not read).
+   * Generated variables get fresh values; from-response ones use the last known response only.
+   */
   async curl(args: RequestArgs): Promise<string> {
     const prepared = prepareRequest((await this.resolve(args)).request);
     return toCurl({ ...prepared, url: prepared.url.href });
   }
 
-  async send({ sendId, projectId, request }: SendRequestArgs): Promise<ResponseResult> {
+  async send({
+    sendId,
+    projectId,
+    request,
+    withCurl = false,
+  }: SendRequestArgs): Promise<ResponseResult> {
     // Register before the first await so a cancel during setup is not lost.
     const controller = new AbortController();
     this.inFlight.set(sendId, controller);
+    try {
+      const ctx = newContext('send', controller.signal, [request.id]);
+      const result = await this.execute(projectId, request, ctx, withCurl);
+      return ctx.sourceTokens.length > 0 ? { ...result, sourceTokens: ctx.sourceTokens } : result;
+    } finally {
+      this.inFlight.delete(sendId);
+    }
+  }
+
+  /**
+   * Resolves one variable as a send would and returns its value (the editor's Test button).
+   * `projectId` limits a from-response source to that project's requests.
+   */
+  async testVariable(
+    projectId: Id | null,
+    variable: Variable,
+  ): Promise<{ value: string; sourceTokens: SourceTokens[] }> {
+    const { source } = variable;
+    // ponytail: not cancellable from the UI; each source send still has the request timeout.
+    const ctx = newContext('send', new AbortController().signal, []);
+    const value = !source
+      ? variable.value
+      : source.kind === 'generated'
+        ? generate(source)
+        : ((await this.fromResponse(
+            variable.key || 'value',
+            source,
+            projectId ?? undefined,
+            ctx,
+          )) ?? '');
+    return { value, sourceTokens: ctx.sourceTokens };
+  }
+
+  /** One send, nested inside `ctx` (a source request of another send, or the send itself). */
+  private async execute(
+    projectId: Id,
+    request: RequestDefinition,
+    ctx: DynamicContext,
+    withCurl = false,
+  ): Promise<ResponseResult> {
+    // Cancelling the outer send cancels this one too.
+    const controller = new AbortController();
+    const cancel = (): void => {
+      controller.abort();
+    };
+    if (ctx.signal.aborted) cancel();
+    else ctx.signal.addEventListener('abort', cancel, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const resolvedArgs = await this.resolve({ projectId, request });
+      let resolvedArgs: ResolvedRequest & { settings: Settings };
+      try {
+        resolvedArgs = await this.resolve(
+          { projectId, request },
+          { ...ctx, signal: controller.signal },
+        );
+      } catch (err) {
+        return errorResult(controller.signal.aborted ? 'Request cancelled' : errorMessage(err), []);
+      }
       const { unresolved, settings } = resolvedArgs;
       let resolved = resolvedArgs.request;
 
@@ -117,14 +252,32 @@ export class HttpEngine {
           return errorResult(`Token refresh failed: ${errorMessage(err)}`, unresolved);
         }
         resolved = { ...resolved, auth: { ...auth, ...tokens } };
+        // A source request's rotated tokens must be kept too, or the next refresh fails.
+        if (ctx.depth > 0) ctx.sourceTokens.push({ projectId, requestId: request.id, tokens });
       }
-      const withTokens = (r: ResponseResult): ResponseResult => (tokens ? { ...r, tokens } : r);
+      let curl: string | undefined;
+      let curlError: string | undefined;
+      const finish = (r: ResponseResult): ResponseResult => ({
+        ...r,
+        ...(tokens ? { tokens } : {}),
+        ...(curl === undefined ? {} : { curl }),
+        ...(curlError === undefined ? {} : { curlError }),
+      });
 
       let init: { url: URL; init: TransportInit };
       try {
-        init = await toTransportInit(prepareRequest(resolved), settings.pickedFiles);
+        const prepared = prepareRequest(resolved);
+        if (withCurl) {
+          // A request curl cannot express is still sent; only the copy fails.
+          try {
+            curl = toCurl({ ...prepared, url: prepared.url.href });
+          } catch (err) {
+            curlError = errorMessage(err);
+          }
+        }
+        init = await toTransportInit(prepared, settings.pickedFiles);
       } catch (err) {
-        return withTokens(errorResult(errorMessage(err), unresolved));
+        return finish(errorResult(errorMessage(err), unresolved));
       }
       if (settings.cookiesEnabled) init.init.cookies = this.cookies;
 
@@ -174,14 +327,165 @@ export class HttpEngine {
         // In the background: the response is not held up by the (sealed) history write.
         // record() catches its own errors; the catch keeps the chain from ever staying rejected.
         this.recording = this.recording
-          .then(() => this.record(projectId, request, result))
+          .then(() => this.record(projectId, request, result, settings.activeEnvironmentId))
           .catch(() => undefined);
       }
-      return withTokens(result);
+      return finish(result);
     } finally {
       clearTimeout(timer);
-      this.inFlight.delete(sendId);
+      ctx.signal.removeEventListener('abort', cancel);
     }
+  }
+
+  /** Values for the dynamic variables `texts` use (directly or through static variables). */
+  private async dynamicValues(
+    texts: string[],
+    scopes: VariableScope[],
+    ctx: DynamicContext,
+  ): Promise<Map<string, string>> {
+    const values = new Map<string, string>();
+    for (const [name, { variable, scope }] of collectDynamic(texts, scopes)) {
+      const { source } = variable;
+      if (source?.kind === 'generated') {
+        try {
+          values.set(name, generate(source));
+        } catch (err) {
+          throw new Error(`Variable {{${name}}}: ${errorMessage(err)}`);
+        }
+      } else if (source?.kind === 'response') {
+        const value = await this.fromResponse(name, source, scope.projectId, ctx);
+        if (value !== undefined) values.set(name, value);
+      }
+    }
+    return values;
+  }
+
+  /**
+   * A from-response value. When sending, a failure throws an error naming the variable; in
+   * preview mode nothing is sent and undefined means "no last known value".
+   */
+  private async fromResponse(
+    name: string,
+    source: ResponseSource,
+    projectId: Id | undefined,
+    ctx: DynamicContext,
+  ): Promise<string | undefined> {
+    const fail = (reason: string): Error => new Error(`Variable {{${name}}}: ${reason}`);
+    const found = source.requestId ? await this.findSource(source.requestId, projectId) : undefined;
+    if (ctx.mode === 'preview') {
+      const last = found && (await this.lastResponse(found.request.id, source));
+      if (!last) return undefined;
+      try {
+        return extractValue(last, source);
+      } catch {
+        return undefined;
+      }
+    }
+    if (!found) {
+      throw fail(
+        source.requestId ? 'the source request no longer exists' : 'pick a source request',
+      );
+    }
+    const label = `"${found.request.name}"`;
+    let response: SourceResponse;
+    try {
+      response = await this.sourceResponse(found, source, ctx);
+    } catch (err) {
+      throw fail(errorMessage(err));
+    }
+    if (response.error !== undefined) throw fail(`request ${label} failed: ${response.error}`);
+    if (!isOk(response)) {
+      throw fail(`request ${label} returned ${`${response.status} ${response.statusText}`.trim()}`);
+    }
+    try {
+      return extractValue(response, source);
+    } catch (err) {
+      throw fail(errorMessage(err));
+    }
+  }
+
+  /**
+   * A response sent earlier in this send, else the last known one if the policy allows it, else
+   * a fresh send (after the cycle and depth checks: reusing a response sends nothing).
+   */
+  private async sourceResponse(
+    found: { projectId: Id; request: RequestDefinition },
+    source: ResponseSource,
+    ctx: DynamicContext,
+  ): Promise<SourceResponse> {
+    const id = found.request.id;
+    // Sent earlier in this send; one still in flight is an ancestor: a cycle, unless reusable.
+    const sent = ctx.responses.get(id);
+    if (sent && !ctx.chain.includes(id)) return sent;
+    if (source.policy !== 'always') {
+      const last = await this.lastResponse(id, source);
+      const maxAgeMs = source.maxAge * MAX_AGE_UNIT_MS[source.maxAgeUnit];
+      if (
+        last &&
+        (source.policy === 'never' || Date.now() - Date.parse(last.timestamp) < maxAgeMs)
+      ) {
+        return last;
+      }
+    }
+    if (ctx.chain.includes(id)) {
+      throw new Error(`circular dependency on request "${found.request.name}"`);
+    }
+    if (ctx.depth >= MAX_SOURCE_DEPTH) {
+      throw new Error(`source requests are nested more than ${MAX_SOURCE_DEPTH} deep`);
+    }
+    const pending = this.execute(found.projectId, found.request, {
+      ...ctx,
+      chain: [...ctx.chain, id],
+      depth: ctx.depth + 1,
+    });
+    ctx.responses.set(id, pending);
+    return pending;
+  }
+
+  /**
+   * The newest history entry of a request, if it can stand in for a send: history is on, it is
+   * 2xx and complete, holds the wanted header, and was sent under the active environment (a
+   * token from one environment is never sent to another's hosts).
+   */
+  private async lastResponse(
+    requestId: Id,
+    source: ResponseSource,
+  ): Promise<HistoryEntry | undefined> {
+    const { saveHistory, activeEnvironmentId } = await this.storage.settings.getSettings();
+    if (!saveHistory) return undefined;
+    await this.recording; // Include a response that was just recorded.
+    let last: HistoryEntry | null | undefined;
+    try {
+      const [latest] = await this.storage.history.listHistory(requestId);
+      last = latest && (await this.storage.history.getHistoryEntry(requestId, latest.id));
+    } catch {
+      return undefined;
+    }
+    // A cut body or a header history never keeps (Set-Cookie) cannot give the value.
+    const unusable =
+      !last ||
+      last.truncated ||
+      !isOk(last) ||
+      (last.environmentId ?? null) !== activeEnvironmentId ||
+      (source.from === 'header' &&
+        UNSTORED_RESPONSE_HEADERS.includes(source.path.trim().toLowerCase()));
+    return unusable ? undefined : (last ?? undefined);
+  }
+
+  /** A request of `projectId`, or of any project when undefined (global environments). */
+  private async findSource(
+    requestId: Id,
+    projectId: Id | undefined,
+  ): Promise<{ projectId: Id; request: RequestDefinition } | undefined> {
+    const projects =
+      projectId === undefined
+        ? await this.storage.workspace.listProjects()
+        : [await this.storage.workspace.getProject(projectId).catch(() => undefined)];
+    for (const project of projects) {
+      const request = project && findRequest(project.items, requestId);
+      if (project && request) return { projectId: project.id, request };
+    }
+    return undefined;
   }
 
   /** Records a file the user picked in the native dialog: only those may be read when sending. */
@@ -204,6 +508,7 @@ export class HttpEngine {
     projectId: string,
     request: RequestDefinition,
     result: ResponseResult,
+    environmentId: Id | null,
   ): Promise<void> {
     const { status, statusText, contentType, sizeBytes, timeMs, error } = result;
     const headers = result.headers.filter(
@@ -222,6 +527,7 @@ export class HttpEngine {
       timeMs,
       ...capHistoryBody(result),
       ...(error === undefined ? {} : { error }),
+      ...(environmentId === null ? {} : { environmentId }),
     };
     try {
       if (!(await this.storage.workspace.hasRequest(projectId, request.id))) return;
@@ -238,7 +544,7 @@ export class HttpEngine {
     const scopes: VariableScope[] = [];
     try {
       const project = await this.storage.workspace.getProject(projectId);
-      scopes.push({ name: 'Project', variables: project.variables });
+      scopes.push({ name: 'Project', variables: project.variables, projectId });
     } catch {
       // Unsaved or deleted project: no project variables.
     }

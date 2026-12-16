@@ -2,7 +2,12 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { makeEnvironment, makeProject, variable } from '../../../test/support/builders';
+import {
+  makeEnvironment,
+  makeProject,
+  makeRequest,
+  variable,
+} from '../../../test/support/builders';
 import { installFakeApi, resetStores } from '../../../test/support/renderer';
 import { useWorkspace } from '../stores/workspace-store';
 import { useVariableExtension, useVariableScopes } from './useVariables';
@@ -33,6 +38,49 @@ afterEach(() => {
 });
 
 describe('useVariableScopes', () => {
+  it('labels dynamic variables with their kind and source request', () => {
+    const source = makeRequest({ id: 'src', name: 'Create User' });
+    act(() => {
+      useWorkspace.setState({
+        projects: [
+          makeProject({
+            id: 'p1',
+            items: [source],
+            variables: [
+              variable('id', 'x', { source: { kind: 'generated', generator: 'uuid' } }),
+              variable('user', 'x', {
+                source: {
+                  kind: 'response',
+                  requestId: 'src',
+                  from: 'body',
+                  path: '$.id',
+                  policy: 'always',
+                  maxAge: 0,
+                  maxAgeUnit: 'seconds',
+                },
+              }),
+            ],
+          }),
+        ],
+      });
+    });
+    const { result } = renderHook(() => useVariableScopes('p1'));
+    expect(result.current[0]?.variables.map((v) => v.value)).toEqual([
+      'Generated: UUID',
+      'From response: Create User',
+    ]);
+    const before = result.current;
+    // Editing a request does not rebuild the scopes; renaming the source request does.
+    act(() => {
+      useWorkspace.getState().updateRequest('p1', 'src', (r) => ({ ...r, url: 'http://y' }));
+    });
+    expect(result.current).toBe(before);
+    act(() => {
+      useWorkspace.getState().updateRequest('p1', 'src', (r) => ({ ...r, name: 'Login' }));
+    });
+    expect(result.current[0]?.variables[1]?.value).toBe('From response: Login');
+  });
+
   it('puts project variables before the active environment', () => {
     const { result } = renderHook(() => useVariableScopes('p1'));
     expect(result.current.map((s) => s.name)).toEqual(['Project', 'Dev']);

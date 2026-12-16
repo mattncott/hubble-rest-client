@@ -29,6 +29,7 @@ import {
   VARIABLE_PATTERN,
   type VariableScope,
 } from '../../../shared/variables';
+import { SECRET_MASK } from '../../../shared/constants';
 import { findJsonError } from './json';
 
 /** Dispatch with the current scopes whenever they change (e.g. switching environment). */
@@ -41,7 +42,6 @@ const scopesField = StateField.define<VariableScope[]>({
 
 const scopesOf = (state: EditorState): VariableScope[] => state.field(scopesField);
 
-const SECRET_MASK = '••••••••';
 /** Hides secrets that a non-secret value references, so hovering never reveals them. */
 const maskSecrets = (scopes: VariableScope[]): VariableScope[] =>
   scopes.map((s) => ({
@@ -186,7 +186,11 @@ function variableSupport(): Extension {
           dom.dataset.testid = 'variable-tooltip';
           const value = document.createElement('div');
           const scope = document.createElement('small');
-          if (found) {
+          if (found?.source) {
+            // The scopes carry a dynamic variable's label as its value.
+            value.textContent = found.value;
+            scope.textContent = `${found.scope}${found.secret ? ' · secret' : ''}`;
+          } else if (found) {
             value.textContent = found.secret
               ? SECRET_MASK
               : resolveTemplate(found.value, maskSecrets(scopes)) || '(empty)';
@@ -212,7 +216,7 @@ function variableSupport(): Extension {
       from: nameStart,
       options: listVariables(scopesOf(context.state)).map((v) => ({
         label: v.key,
-        detail: `${v.scope}${v.secret ? ' · secret' : ''}`,
+        detail: `${v.source ? `${v.value} · ` : ''}${v.scope}${v.secret ? ' · secret' : ''}`,
         type: 'variable',
         apply: after === '}}' ? v.key : `${v.key}}}`,
       })),

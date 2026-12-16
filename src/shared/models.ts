@@ -22,10 +22,71 @@ export interface KeyValue {
 
 export interface Variable {
   key: string;
+  /** The value of a static variable (kept, but unused, while `source` is set). */
   value: string;
   secret: boolean;
   enabled: boolean;
+  /** How a dynamic variable gets its value on each send. Absent: a static variable. */
+  source?: VariableSource;
 }
+
+export const GENERATOR_TYPES = [
+  'uuid',
+  'datetime',
+  'timestamp',
+  'timestampMs',
+  'firstName',
+  'lastName',
+  'fullName',
+  'email',
+  'phone',
+  'street',
+  'city',
+  'postcode',
+  'country',
+  'address',
+  'company',
+  'integer',
+  'boolean',
+  'word',
+  'sentence',
+] as const;
+export type GeneratorType = (typeof GENERATOR_TYPES)[number];
+
+export type OffsetUnit = 'seconds' | 'minutes' | 'hours' | 'days';
+
+/** Random data, generated afresh for every send. */
+export interface GeneratedSource {
+  kind: 'generated';
+  generator: GeneratorType;
+  /** `datetime`: token format (empty: ISO 8601), UTC or local time, and an offset from now. */
+  format?: string;
+  utc?: boolean;
+  offset?: number;
+  offsetUnit?: OffsetUnit;
+  /** `integer`: inclusive bounds. */
+  min?: number;
+  max?: number;
+}
+
+export type SendPolicy = 'always' | 'expired' | 'never';
+export type MaxAgeUnit = 'seconds' | 'minutes' | 'hours';
+
+/** A value taken from the (last) response of another request. */
+export interface ResponseSource {
+  kind: 'response';
+  /** The source request; empty until one is picked. */
+  requestId: Id;
+  from: 'body' | 'header';
+  /** A JSONPath for `body`, a header name for `header`. */
+  path: string;
+  policy: SendPolicy;
+  /** `expired`: the last response is reused while younger than this. */
+  maxAge: number;
+  maxAgeUnit: MaxAgeUnit;
+}
+
+export type VariableSource = GeneratedSource | ResponseSource;
 
 export type OAuth2GrantType = 'client_credentials' | 'authorization_code';
 
@@ -210,6 +271,19 @@ export interface ResponseResult {
   error?: string;
   /** OAuth 2.0 tokens refreshed before sending; the renderer stores them on the request. */
   tokens?: OAuthTokens;
+  /** The request exactly as sent, as a curl command (only when the send asked for it). */
+  curl?: string;
+  /** Why `curl` could not be built (the request was still sent). */
+  curlError?: string;
+  /** OAuth 2.0 tokens refreshed by source requests sent for from-response variables. */
+  sourceTokens?: SourceTokens[];
+}
+
+/** Tokens refreshed while sending another request; the renderer stores them on that request. */
+export interface SourceTokens {
+  projectId: Id;
+  requestId: Id;
+  tokens: OAuthTokens;
 }
 
 /** A stored past response (never the resolved URL, request headers or auth). */
@@ -230,6 +304,8 @@ export interface HistoryEntry {
   /** The stored body was cut at MAX_HISTORY_BODY_BYTES (or the response was truncated). */
   truncated: boolean;
   error?: string;
+  /** The environment active when it was sent (none: no environment). Only reused under it. */
+  environmentId?: Id;
 }
 
 /** What the history menu lists: an entry without its headers and body (fetched on demand). */

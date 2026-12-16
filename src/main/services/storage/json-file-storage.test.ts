@@ -75,6 +75,71 @@ describe('JsonFileStorage secrets at rest', () => {
   });
 });
 
+describe('JsonFileStorage dynamic variables', () => {
+  it('stores variable sources, sealing a secret value, and loads older variables as static', async () => {
+    const dynamic = variable('token', 'fallback-SECRET', {
+      secret: true,
+      source: {
+        kind: 'response',
+        requestId: 'r1',
+        from: 'body',
+        path: '$.token',
+        policy: 'never',
+        maxAge: 0,
+        maxAgeUnit: 'seconds',
+      },
+    });
+    await storage.saveProject(makeProject({ id: 'p1', variables: [dynamic] }));
+    const onDisk = await readFile(join(dataDir, 'projects', 'p1.json'), 'utf8');
+    expect(onDisk).not.toContain('fallback-SECRET');
+    expect(onDisk).toContain('$.token');
+    expect((await storage.getProject('p1')).variables).toEqual([dynamic]);
+
+    await write('environments.json', {
+      schemaVersion: 1,
+      environments: [
+        {
+          id: 'e1',
+          name: 'Old',
+          variables: [{ key: 'a', value: 'b', secret: false, enabled: true }],
+        },
+      ],
+    });
+    const [env] = await storage.listEnvironments();
+    expect(env?.variables[0]?.source).toBeUndefined();
+  });
+
+  it('rejects a stored source with an unsafe request id', async () => {
+    await write('environments.json', {
+      schemaVersion: 1,
+      environments: [
+        {
+          id: 'e1',
+          name: 'Bad',
+          variables: [
+            {
+              key: 'a',
+              value: '',
+              secret: false,
+              enabled: true,
+              source: {
+                kind: 'response',
+                requestId: '../x',
+                from: 'body',
+                path: '$',
+                policy: 'always',
+                maxAge: 0,
+                maxAgeUnit: 'seconds',
+              },
+            },
+          ],
+        },
+      ],
+    });
+    await expect(storage.listEnvironments()).rejects.toThrow();
+  });
+});
+
 describe('JsonFileStorage history bodies and cookie discard', () => {
   const entry = {
     id: 'h1',

@@ -15,6 +15,9 @@ export const USER_DATA_DIR_ENV = 'HUBBLE_USER_DATA_DIR';
 /** Variables can reference variables up to this depth (cycle guard). */
 export const MAX_VARIABLE_DEPTH = 10;
 
+/** From-response variables may send source requests nested at most this deep. */
+export const MAX_SOURCE_DEPTH = 5;
+
 export const AUTOSAVE_DELAY_MS = 500;
 export const TOAST_DURATION_MS = 5000;
 
@@ -38,3 +41,6 @@ export const MAX_PICKED_FILES = 500;
 
 /** An authorization-code login is abandoned after this long. */
 export const OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** Shown in place of a secret value. */
+export const SECRET_MASK = '••••••••';

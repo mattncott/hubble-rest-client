@@ -102,6 +102,7 @@ export function EnvironmentManager({
                 <VariablesTable
                   rows={project.variables}
                   testId="project-vars"
+                  projectId={project.id}
                   onChange={(variables) => {
                     store.updateProject(project.id, (p) => ({ ...p, variables }));
                   }}

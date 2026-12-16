@@ -58,6 +58,11 @@ export function installFakeApi() {
     files: {
       pick: vi.fn<HubbleApi['files']['pick']>().mockResolvedValue(null),
     },
+    vars: {
+      test: vi
+        .fn<HubbleApi['vars']['test']>()
+        .mockResolvedValue({ value: 'tested', sourceTokens: [] }),
+    },
     oauth: {
       getToken: vi
         .fn<HubbleApi['oauth']['getToken']>()

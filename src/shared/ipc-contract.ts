@@ -17,7 +17,9 @@ import type {
   RequestDefinition,
   ResponseResult,
   Settings,
+  SourceTokens,
   UpdateState,
+  Variable,
 } from './models';
 
 export interface SendRequestArgs {
@@ -25,6 +27,8 @@ export interface SendRequestArgs {
   sendId: string;
   projectId: Id;
   request: RequestDefinition;
+  /** Also return the request exactly as sent, as a curl command (Send and copy as cURL). */
+  withCurl?: boolean;
 }
 
 export interface RequestArgs {
@@ -69,6 +73,15 @@ export interface IpcContract {
   /** Native open dialog; returns the chosen path (now allowed for bodies) or null. */
   'files:pick': { args: []; result: string | null };
 
+  /**
+   * Resolves one variable as a send would (sending a source request if its policy says so) and
+   * returns the value. `projectId` limits the source request to that project (project variables).
+   */
+  'vars:test': {
+    args: [args: { projectId: Id | null; variable: Variable }];
+    result: { value: string; sourceTokens: SourceTokens[] };
+  };
+
   /** Runs the request's OAuth 2.0 flow. Starting a new one cancels the previous. */
   'oauth:getToken': { args: [args: RequestArgs]; result: OAuthTokens };
   /** Cancels the token flow of this request only. */
@@ -98,8 +111,14 @@ export interface IpcContract {
     args: [args: { projectId: Id | null; includeSecrets: boolean }];
     result: string | null;
   };
-  /** Writes Postman collections + environments into a chosen folder. Returns the folder. */
-  'io:exportPostman': { args: [args: { includeSecrets: boolean }]; result: string | null };
+  /**
+   * Writes Postman collections + environments into a chosen folder. Returns the folder and what
+   * could not be converted, or null if cancelled.
+   */
+  'io:exportPostman': {
+    args: [args: { includeSecrets: boolean }];
+    result: { folder: string; warnings: Record<string, string[]> } | null;
+  };
 
   'updates:getState': { args: []; result: UpdateState };
   'updates:check': { args: []; result: undefined };
@@ -126,6 +145,7 @@ const channelRecord = {
   'http:saveBody': true,
   'http:curl': true,
   'files:pick': true,
+  'vars:test': true,
   'oauth:getToken': true,
   'oauth:cancel': true,
   'history:list': true,

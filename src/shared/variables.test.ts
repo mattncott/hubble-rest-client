@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { variable } from '../../test/support/builders';
 import { MAX_VARIABLE_DEPTH } from './constants';
-import { listVariables, lookupVariable, resolveTemplate, type VariableScope } from './variables';
+import {
+  collectDynamic,
+  listVariables,
+  lookupVariable,
+  resolveTemplate,
+  type VariableScope,
+} from './variables';
 
 const project: VariableScope = {
   name: 'Project',
@@ -106,5 +112,63 @@ describe('listVariables', () => {
 
   it('skips variables with an empty name', () => {
     expect(listVariables([{ name: 'P', variables: [variable('', 'x')] }])).toEqual([]);
+  });
+});
+
+describe('dynamic variables', () => {
+  const uuid = { kind: 'generated', generator: 'uuid' } as const;
+  const scopes: VariableScope[] = [
+    {
+      name: 'Project',
+      variables: [
+        variable('id', 'unused', { source: uuid }),
+        variable('auth', 'Bearer {{id}}-{{plain}}'),
+        variable('plain', 'p'),
+        variable('loop', '{{loop}}'),
+      ],
+    },
+    { name: 'Dev', variables: [variable('id', 'env'), variable('when', '', { source: uuid })] },
+  ];
+
+  it('uses the given values as-is, and leaves dynamic variables without one unresolved', () => {
+    const unresolved = new Set<string>();
+    const values = new Map([['id', '{{plain}}']]);
+    expect(resolveTemplate('{{auth}} {{when}}', scopes, unresolved, values)).toBe(
+      'Bearer {{plain}}-p {{when}}',
+    );
+    expect([...unresolved]).toEqual(['when']);
+  });
+
+  it('collects the dynamic variables used directly or through static ones', () => {
+    const used = collectDynamic(['{{auth}}', '{{auth}} {{loop}} {{nope}}'], scopes);
+    expect([...used.keys()]).toEqual(['id']);
+    expect(used.get('id')?.scope.name).toBe('Project');
+  });
+
+  it('reports the source in lookups and listings', () => {
+    expect(lookupVariable('id', scopes)).toEqual({
+      value: 'unused',
+      scope: 'Project',
+      secret: false,
+      source: uuid,
+    });
+    expect(listVariables(scopes).find((v) => v.key === 'when')?.source).toEqual(uuid);
+  });
+
+  it('collects dynamic variables exactly as deep as resolveTemplate resolves them', () => {
+    const chain = (length: number): VariableScope[] => [
+      {
+        name: 'P',
+        variables: Array.from({ length }, (_, i) =>
+          i === length - 1
+            ? variable(`v${i}`, '', { source: uuid })
+            : variable(`v${i}`, `{{v${i + 1}}}`),
+        ),
+      },
+    ];
+    expect([...collectDynamic(['{{v0}}'], chain(MAX_VARIABLE_DEPTH)).keys()]).toEqual([
+      `v${MAX_VARIABLE_DEPTH - 1}`,
+    ]);
+    expect(collectDynamic(['{{v0}}'], chain(MAX_VARIABLE_DEPTH + 1)).size).toBe(0);
   });
 });

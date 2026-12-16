@@ -7,6 +7,7 @@ import {
   type FakeApi,
 } from '../../../test/support/renderer';
 import type { RequestDefinition, ResponseResult } from '../../shared/models';
+import { findRequest } from '../../shared/tree';
 import { copyAsCurl, useTabs } from './tabs-store';
 import { useUi } from './ui-store';
 import { useWorkspace } from './workspace-store';
@@ -355,8 +356,73 @@ describe('OAuth tokens, history view and Copy as cURL', () => {
     expect(writeText).toHaveBeenCalledWith("curl 'http://x'");
     expect(toasts()).toEqual(['success: Copied as cURL']);
     expect(api.http.send).not.toHaveBeenCalled();
+  });
+
+  it('sends and copies the request as sent', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    api.http.send.mockResolvedValueOnce({ ...okResponse(), curl: "curl 'http://sent'" });
     await copyAsCurl('p1', 'a', true);
-    expect(api.http.send).toHaveBeenCalledOnce();
+    expect(api.http.send.mock.lastCall?.[0]).toMatchObject({ withCurl: true });
+    expect(api.http.curl).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledWith("curl 'http://sent'");
+    expect(toasts()).toEqual(['success: Copied as cURL']);
+
+    api.http.send.mockResolvedValueOnce({ ...okResponse(), status: 0, error: 'Variable {{t}}: x' });
+    await copyAsCurl('p1', 'a', true);
+    expect(toasts()).toContain('error: Could not copy as cURL: Variable {{t}}: x');
+  });
+
+  it('keeps the response and tokens when the clipboard refuses, and reports why curl failed', async () => {
+    const oauth = {
+      type: 'oauth2',
+      grantType: 'client_credentials',
+      accessTokenUrl: '',
+      authUrl: '',
+      clientId: '',
+      clientSecret: '',
+      scope: '',
+      redirectUri: '',
+      clientAuth: 'body',
+      accessToken: 'old',
+      refreshToken: 'r1',
+      expiresAt: 1,
+      headerPrefix: 'Bearer',
+    } as const;
+    useWorkspace.getState().updateRequest('p2', 'd', (r) => ({ ...r, auth: oauth }));
+    const writeText = vi.fn().mockRejectedValue(new Error('Document is not focused.'));
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const tokens = { accessToken: 'new', refreshToken: 'r2', expiresAt: 5 };
+    const response = {
+      ...okResponse(),
+      curl: 'curl x',
+      sourceTokens: [{ projectId: 'p2', requestId: 'd', tokens }],
+    };
+    api.http.send.mockResolvedValueOnce(response);
+    await copyAsCurl('p1', 'a', true);
+    expect(tabs().responses.a).toEqual(response);
+    const project = useWorkspace.getState().projects.find((p) => p.id === 'p2');
+    expect(project && findRequest(project.items, 'd')?.auth).toMatchObject(tokens);
+    expect(toasts()).toEqual(['error: Could not copy as cURL: Document is not focused.']);
+
+    api.http.send.mockResolvedValueOnce({ ...okResponse(), curlError: 'bad field name' });
+    await copyAsCurl('p1', 'a', true);
+    expect(toasts()).toContain('error: Could not copy as cURL: bad field name');
+  });
+
+  it('does not copy for a send that was cancelled', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    let resolve!: (r: ResponseResult) => void;
+    api.http.send.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const sending = copyAsCurl('p1', 'a', true);
+    await vi.waitFor(() => {
+      expect(api.http.send).toHaveBeenCalled();
+    });
+    await tabs().cancel('a');
+    resolve({ ...okResponse(), curl: 'curl x' });
+    await sending;
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it('reports a failed copy and ignores unknown requests', async () => {

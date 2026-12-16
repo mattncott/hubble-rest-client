@@ -1,16 +1,18 @@
 /** zod schemas for entities and for every renderer → main IPC payload. */
 import { z } from 'zod';
 import type { Channel, IpcArgs } from './ipc-contract';
-import type {
-  Environment,
-  HistoryEntry,
-  HistorySummary,
-  KeyValue,
-  MultipartField,
-  Project,
-  Settings,
-  TreeItem,
-  Variable,
+import {
+  GENERATOR_TYPES,
+  type Environment,
+  type HistoryEntry,
+  type HistorySummary,
+  type KeyValue,
+  type MultipartField,
+  type Project,
+  type Settings,
+  type TreeItem,
+  type Variable,
+  type VariableSource,
 } from './models';
 import {
   ID_PATTERN,
@@ -33,11 +35,37 @@ export const keyValueSchema: z.ZodType<KeyValue> = z.object({
   description: text.exactOptional(),
 });
 
+/** Bounds keep `max - min` within what crypto.randomInt accepts (2^48). */
+const INT_BOUND = 1e12;
+
+export const variableSourceSchema: z.ZodType<VariableSource> = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('generated'),
+    generator: z.enum(GENERATOR_TYPES),
+    format: z.string().max(200).exactOptional(),
+    utc: z.boolean().exactOptional(),
+    offset: z.number().int().min(-INT_BOUND).max(INT_BOUND).exactOptional(),
+    offsetUnit: z.enum(['seconds', 'minutes', 'hours', 'days']).exactOptional(),
+    min: z.number().int().min(-INT_BOUND).max(INT_BOUND).exactOptional(),
+    max: z.number().int().min(-INT_BOUND).max(INT_BOUND).exactOptional(),
+  }),
+  z.object({
+    kind: z.literal('response'),
+    requestId: z.union([id, z.literal('')]),
+    from: z.enum(['body', 'header']),
+    path: z.string().max(1000),
+    policy: z.enum(['always', 'expired', 'never']),
+    maxAge: z.number().int().min(0).max(1_000_000),
+    maxAgeUnit: z.enum(['seconds', 'minutes', 'hours']),
+  }),
+]);
+
 export const variableSchema: z.ZodType<Variable> = z.object({
   key: text,
   value: text,
   secret: z.boolean(),
   enabled: z.boolean(),
+  source: variableSourceSchema.exactOptional(),
 });
 
 const filePath = z.string().max(4096);
@@ -191,6 +219,7 @@ const historyEntryShape = z.object({
   timeMs: z.number(),
   truncated: z.boolean(),
   error: z.string().exactOptional(),
+  environmentId: id.exactOptional(),
 });
 
 export const historyEntrySchema: z.ZodType<HistoryEntry> = historyEntryShape;
@@ -221,7 +250,14 @@ export const ipcArgSchemas: { [C in Channel]: z.ZodType<IpcArgs<C>> } = {
   'env:delete': z.tuple([id]),
   'settings:get': none,
   'settings:update': z.tuple([settingsPatchSchema]),
-  'http:send': z.tuple([z.object({ sendId: id, projectId: id, request: requestSchema })]),
+  'http:send': z.tuple([
+    z.object({
+      sendId: id,
+      projectId: id,
+      request: requestSchema,
+      withCurl: z.boolean().exactOptional(),
+    }),
+  ]),
   'http:cancel': z.tuple([id]),
   'http:saveBody': z.tuple([
     z.object({
@@ -231,6 +267,7 @@ export const ipcArgSchemas: { [C in Channel]: z.ZodType<IpcArgs<C>> } = {
   ]),
   'http:curl': requestArgs,
   'files:pick': none,
+  'vars:test': z.tuple([z.object({ projectId: id.nullable(), variable: variableSchema })]),
   'oauth:getToken': requestArgs,
   'oauth:cancel': z.tuple([id]),
   'history:list': z.tuple([id]),

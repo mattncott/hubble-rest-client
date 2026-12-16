@@ -19,7 +19,17 @@ import {
 } from './codemirror';
 
 const scopes: VariableScope[] = [
-  { name: 'Project', variables: [variable('base', 'http://x')] },
+  {
+    name: 'Project',
+    variables: [
+      variable('base', 'http://x'),
+      // useVariableScopes puts a dynamic variable's label in its value.
+      variable('id', 'Generated: UUID', {
+        secret: true,
+        source: { kind: 'generated', generator: 'uuid' },
+      }),
+    ],
+  },
   { name: 'Dev', variables: [variable('token', 't', { secret: true })] },
 ];
 
@@ -86,6 +96,10 @@ describe('variable hover', () => {
     );
   });
 
+  it("shows a dynamic variable's kind and summary instead of a value", () => {
+    expect(hoverAt(open('{{id}}'), 3)).toBe('Generated: UUIDProject · secret');
+  });
+
   it('shows nothing away from a variable', () => {
     expect(hoverAt(open('{{base}} plain'), 11)).toBeNull();
   });
@@ -108,6 +122,7 @@ describe('variable autocomplete', () => {
     const options = await completeAt(v, 2);
     expect(options.map((o) => [o.label, o.detail])).toEqual([
       ['base', 'Project'],
+      ['id', 'Generated: UUID · Project · secret'],
       ['token', 'Dev · secret'],
     ]);
   });

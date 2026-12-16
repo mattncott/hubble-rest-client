@@ -1,5 +1,5 @@
 /** Immutable helpers for the project tree. Pure; used by main and renderer. */
-import type { Folder, Id, Project, RequestDefinition, TreeItem } from './models';
+import type { Folder, Id, Project, RequestDefinition, TreeItem, Variable } from './models';
 
 export function newId(): Id {
   return crypto.randomUUID();
@@ -109,12 +109,33 @@ export function forEachRequest(
   }
 }
 
+/** Old → new request ids between a tree and its `cloneWithNewIds` copy. */
+export function requestIdMap(original: TreeItem[], copy: TreeItem[]): Map<Id, Id> {
+  const oldIds: Id[] = [];
+  const newIds: Id[] = [];
+  forEachRequest(original, (r) => oldIds.push(r.id));
+  forEachRequest(copy, (r) => newIds.push(r.id));
+  return new Map(oldIds.map((id, i) => [id, newIds[i] ?? id]));
+}
+
+/** Points from-response variables whose source request was copied at the copy. */
+export function remapSources(variables: Variable[], ids: ReadonlyMap<Id, Id>): Variable[] {
+  return variables.map((v) => {
+    const next = v.source?.kind === 'response' ? ids.get(v.source.requestId) : undefined;
+    return next !== undefined && v.source ? { ...v, source: { ...v.source, requestId: next } } : v;
+  });
+}
+
 export function copyProject(project: Project, now: string): Project {
+  const items = project.items.map(cloneWithNewIds);
+  const clone = structuredClone(project);
   return {
-    ...structuredClone(project),
+    ...clone,
+    // From-response variables follow their source request into the copy.
+    variables: remapSources(clone.variables, requestIdMap(project.items, items)),
     id: newId(),
     name: `${project.name} (copy)`,
-    items: project.items.map(cloneWithNewIds),
+    items,
     createdAt: now,
     updatedAt: now,
   };

@@ -20,13 +20,26 @@ export function ExportDialog({ projectId }: { projectId?: Id | undefined }) {
     setBusy(true);
     try {
       await useWorkspace.getState().flush();
-      const saved =
-        target === 'postman'
-          ? await api().io.exportPostman({ includeSecrets })
-          : await api().io.exportHubble({
-              projectId: target === 'hubble-project' ? (chosenProject ?? null) : null,
-              includeSecrets,
-            });
+      if (target === 'postman') {
+        const saved = await api().io.exportPostman({ includeSecrets });
+        if (saved) {
+          const notes = Object.entries(saved.warnings).map(
+            ([type, subjects]) => `${type}: ${subjects.join(', ')}`,
+          );
+          useUi
+            .getState()
+            .toast(
+              notes.length > 0 ? 'warning' : 'success',
+              [`Exported to ${saved.folder}`, ...notes].join('. '),
+            );
+          close();
+        }
+        return;
+      }
+      const saved = await api().io.exportHubble({
+        projectId: target === 'hubble-project' ? (chosenProject ?? null) : null,
+        includeSecrets,
+      });
       if (saved) {
         useUi.getState().toast('success', `Exported to ${saved}`);
         close();

@@ -23,7 +23,11 @@ export function useShortcuts(): void {
       const tabs = useTabs.getState();
       const ctrl = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
-      const modalOpen = ui.modal !== null || ui.confirmState !== null;
+      // Dialogs opened from a field (an inline tag's settings) are not in the store.
+      const modalOpen =
+        ui.modal !== null ||
+        ui.confirmState !== null ||
+        document.querySelector('[aria-modal="true"]') !== null;
 
       let handled = true;
       if (ctrl && key === 'enter' && !modalOpen) {
@@ -37,7 +41,8 @@ export function useShortcuts(): void {
         if (tabs.activeId) tabs.close(tabs.activeId);
       } else if (ctrl && key === 'tab') {
         tabs.cycle(e.shiftKey ? -1 : 1);
-      } else if (ctrl && !e.shiftKey && key === 'p') {
+      } else if (ctrl && !e.shiftKey && key === 'p' && (!modalOpen || ui.modal !== null)) {
+        // Replaces a dialog of the store, but would open behind one that is not in it.
         ui.openModal({ kind: 'quick-search' });
       } else if (ctrl && !e.shiftKey && key === 'e') {
         ui.closeModal();

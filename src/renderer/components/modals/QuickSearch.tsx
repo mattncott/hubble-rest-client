@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { forEachRequest } from '../../../shared/tree';
+import { friendlyText } from '../../../shared/inline';
+import { findRequest, forEachRequest } from '../../../shared/tree';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
 import { useWorkspace } from '../../stores/workspace-store';
@@ -28,13 +29,14 @@ export function QuickSearch() {
     for (const project of projects) {
       forEachRequest(project.items, (r, folders) => {
         const path = [project.name, ...folders.map((f) => f.name)].join(' / ');
+        const url = friendlyText(r.url, (id) => findRequest(project.items, id)?.name);
         hits.push({
           projectId: project.id,
           requestId: r.id,
           name: r.name,
           method: r.method,
           path,
-          haystack: `${r.name} ${r.url} ${path}`.toLowerCase(),
+          haystack: `${r.name} ${url} ${path}`.toLowerCase(),
         });
       });
     }

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeRequest } from '../../../../test/support/builders';
-import { editorView, setEditorText } from '../../../../test/support/codemirror';
+import { editorView, setEditorText, setField } from '../../../../test/support/codemirror';
 import { installFakeApi, resetStores } from '../../../../test/support/renderer';
 import type { Body, RequestDefinition } from '../../../shared/models';
 import { useUi } from '../../stores/ui-store';
@@ -85,7 +85,7 @@ describe('BodyEditor', () => {
 
   it('edits form fields', () => {
     const apply = setup({ type: 'form-urlencoded', fields: [] });
-    fireEvent.change(screen.getByTestId('form-row-0-key'), { target: { value: 'user' } });
+    setField('form-row-0-key', 'user');
     expect(apply()).toEqual({
       type: 'form-urlencoded',
       fields: [{ key: 'user', value: '', enabled: true }],
@@ -159,7 +159,7 @@ describe('BodyEditor', () => {
         { key: 'f', value: '', kind: 'file', enabled: true },
       ],
     });
-    fireEvent.change(screen.getByTestId('multipart-row-0-value'), { target: { value: 'w' } });
+    setField('multipart-row-0-value', 'w');
     expect(apply()).toMatchObject({ fields: [{ value: 'w' }, {}] });
     fireEvent.change(screen.getByTestId('multipart-row-0-kind'), { target: { value: 'file' } });
     expect(apply()).toMatchObject({ fields: [{ kind: 'file', value: '' }, {}] });
@@ -169,7 +169,7 @@ describe('BodyEditor', () => {
       expect(apply()).toMatchObject({ fields: [{}, { value: '/home/me/a.png' }] });
     });
     // The blank row is a text field.
-    fireEvent.change(screen.getByTestId('multipart-row-2-key'), { target: { value: 'n' } });
+    setField('multipart-row-2-key', 'n');
     expect(apply()).toMatchObject({ fields: [{}, {}, { key: 'n', kind: 'text' }] });
   });
 

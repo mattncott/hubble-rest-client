@@ -10,6 +10,7 @@ import {
   MAX_SOURCE_DEPTH,
 } from '../../shared/constants';
 import { toCurl, type PreparedBody } from '../../shared/curl';
+import { friendlyText, parseTag, tagErrorLabel } from '../../shared/inline';
 import type { RequestArgs, SendRequestArgs } from '../../shared/ipc-contract';
 import {
   RAW_CONTENT_TYPES,
@@ -148,8 +149,9 @@ export class HttpEngine {
     const settings = await this.storage.settings.getSettings();
     const scopes = await this.scopesFor(projectId, settings.activeEnvironmentId);
     const used = ctx.mode === 'send' ? this.resolver.forSend(request) : request;
-    const dynamic = await this.dynamicValues(this.resolver.templates(used), scopes, ctx);
-    return { ...this.resolver.resolveRequest(used, scopes, dynamic), settings };
+    const texts = this.resolver.templates(used);
+    const { values, inline } = await this.dynamicValues(texts, scopes, projectId, ctx);
+    return { ...this.resolver.resolveRequest(used, scopes, values, inline), settings };
   }
 
   /**
@@ -194,12 +196,7 @@ export class HttpEngine {
       ? variable.value
       : source.kind === 'generated'
         ? generate(source)
-        : ((await this.fromResponse(
-            variable.key || 'value',
-            source,
-            projectId ?? undefined,
-            ctx,
-          )) ?? '');
+        : ((await this.fromResponse(variable.key, source, projectId ?? undefined, ctx)) ?? '');
     return { value, sourceTokens: ctx.sourceTokens };
   }
 
@@ -337,14 +334,20 @@ export class HttpEngine {
     }
   }
 
-  /** Values for the dynamic variables `texts` use (directly or through static variables). */
+  /**
+   * Values for the dynamic variables `texts` use (directly or through static variables), and the
+   * lookup for inline tags: a generated tag gives a new value for every occurrence, a
+   * from-response one uses requests of `projectId` (the project of the request being sent) only.
+   */
   private async dynamicValues(
     texts: string[],
     scopes: VariableScope[],
+    projectId: Id,
     ctx: DynamicContext,
-  ): Promise<Map<string, string>> {
+  ): Promise<{ values: Map<string, string>; inline: (name: string) => string | undefined }> {
     const values = new Map<string, string>();
-    for (const [name, { variable, scope }] of collectDynamic(texts, scopes)) {
+    const undefinedNames = new Set<string>();
+    for (const [name, { variable, scope }] of collectDynamic(texts, scopes, undefinedNames)) {
       const { source } = variable;
       if (source?.kind === 'generated') {
         try {
@@ -357,12 +360,29 @@ export class HttpEngine {
         if (value !== undefined) values.set(name, value);
       }
     }
-    return values;
+    const responses = new Map<string, string>();
+    for (const name of undefinedNames) {
+      const source = parseTag(name);
+      if (source?.kind !== 'response') continue;
+      const value = await this.fromResponse('', source, projectId, ctx);
+      if (value !== undefined) responses.set(name, value);
+    }
+    const inline = (name: string): string | undefined => {
+      const source = parseTag(name);
+      if (source?.kind !== 'generated') return responses.get(name);
+      try {
+        return generate(source);
+      } catch (err) {
+        throw new Error(`${tagErrorLabel(source, undefined)}: ${errorMessage(err)}`);
+      }
+    };
+    return { values, inline };
   }
 
   /**
-   * A from-response value. When sending, a failure throws an error naming the variable; in
-   * preview mode nothing is sent and undefined means "no last known value".
+   * A from-response value. When sending, a failure throws an error naming the variable (or, for
+   * an inline tag, where `name` is empty, its source request and path). In preview mode nothing
+   * is sent, and undefined means "no last known value".
    */
   private async fromResponse(
     name: string,
@@ -370,8 +390,9 @@ export class HttpEngine {
     projectId: Id | undefined,
     ctx: DynamicContext,
   ): Promise<string | undefined> {
-    const fail = (reason: string): Error => new Error(`Variable {{${name}}}: ${reason}`);
     const found = source.requestId ? await this.findSource(source.requestId, projectId) : undefined;
+    const subject = name ? `Variable {{${name}}}` : tagErrorLabel(source, found?.request.name);
+    const fail = (reason: string): Error => new Error(`${subject}: ${reason}`);
     if (ctx.mode === 'preview') {
       const last = found && (await this.lastResponse(found.request.id, source));
       if (!last) return undefined;
@@ -577,7 +598,7 @@ export function prepareRequest(request: RequestDefinition): PreparedRequest {
   try {
     url = new URL(raw);
   } catch {
-    throw new Error(`Invalid URL: ${raw}`);
+    throw new Error(`Invalid URL: ${friendlyText(raw)}`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error(`Unsupported protocol: ${url.protocol}`);
@@ -592,7 +613,7 @@ export function prepareRequest(request: RequestDefinition): PreparedRequest {
       check.append(name, value);
       normalised = check.get(name) ?? '';
     } catch {
-      throw new Error(`Invalid header: ${name}`);
+      throw new Error(`Invalid header: ${friendlyText(name)}`);
     }
     headers = append ? [...headers, [name, normalised]] : setHeader(headers, name, normalised);
   };

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Profiler } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { makeProject, makeRequest } from '../../../../test/support/builders';
 import { editorView } from '../../../../test/support/codemirror';
@@ -11,6 +12,7 @@ import {
 import type { HistoryEntry, ResponseResult } from '../../../shared/models';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
+import { useWorkspace } from '../../stores/workspace-store';
 import { ResponsePane } from './ResponsePane';
 
 let api: FakeApi;
@@ -228,6 +230,42 @@ describe('ResponsePane history', () => {
     expect(screen.getByTestId('response-truncated').textContent).toContain('1 MB');
     fireEvent.click(screen.getByTestId('history-back'));
     expect(useTabs.getState().viewing).toEqual({});
+  });
+
+  it('shows inline tags of a past URL in friendly words', () => {
+    render(<ResponsePane />);
+    act(() => {
+      useTabs.getState().viewHistory('r1', entry('h1', { url: 'http://x/{{$firstName}}' }));
+    });
+    expect(screen.getByTestId('history-banner').textContent).toContain(
+      'GET http://x/{{Generated ⇒ First name}}',
+    );
+  });
+
+  it('renders again only when an edit changes the shown URL', () => {
+    const onRender = vi.fn();
+    const url = 'http://x/{{$response requestId:r2 path:%24.id}}';
+    const rename = (name: string, other: string) => {
+      const items = [makeRequest({ id: 'r1', url: other }), makeRequest({ id: 'r2', name })];
+      useWorkspace.setState({ projects: [makeProject({ id: 'p1', items })] });
+    };
+    rename('Create', '');
+    useTabs.getState().viewHistory('r1', entry('h1', { url, bodyText: '{"a":1}' }));
+    render(
+      <Profiler id="pane" onRender={onRender}>
+        <ResponsePane />
+      </Profiler>,
+    );
+    expect(screen.getByTestId('response-pane').textContent).toContain('Create');
+    onRender.mockClear();
+    act(() => {
+      rename('Create', 'http://typed');
+    });
+    expect(onRender).not.toHaveBeenCalled();
+    act(() => {
+      rename('Renamed', 'http://typed');
+    });
+    expect(screen.getByTestId('response-pane').textContent).toContain('Renamed');
   });
 
   it('reports an entry that is gone or cannot be loaded', async () => {

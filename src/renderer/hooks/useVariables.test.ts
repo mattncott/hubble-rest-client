@@ -96,7 +96,7 @@ describe('useVariableScopes', () => {
 
 describe('useVariableExtension', () => {
   it('sends the scopes to the editor on creation and again when the environment changes', () => {
-    const { result } = renderHook(() => useVariableExtension(useVariableScopes('p1')));
+    const { result } = renderHook(() => useVariableExtension('p1'));
     const editor = new EditorView({
       state: EditorState.create({
         doc: '{{base}} {{host}}',

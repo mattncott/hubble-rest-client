@@ -233,6 +233,24 @@ describe('duplicate, remove and move', () => {
     expect(project('p1').items[2]?.id).not.toBe('top');
   });
 
+  it('duplicating a folder makes tags that point inside it follow the copies', async () => {
+    const url = 'http://x/{{$response requestId:leaf}}/{{$response requestId:top}}';
+    const user = makeRequest({ id: 'user', url });
+    ws().updateProject('p1', (p) => ({
+      ...p,
+      items: [makeFolder([inner, user], { id: 'outer' }), ...p.items.slice(1)],
+    }));
+    await ws().duplicate('p1', 'outer');
+    const [original, copy] = project('p1').items as Folder[];
+    const [copiedInner, copiedUser] = copy?.items ?? [];
+    const leafId = (copiedInner as Folder).items[0]?.id ?? '';
+    expect(leafId).not.toBe('leaf');
+    expect(copiedUser).toMatchObject({
+      url: `http://x/{{$response requestId:${leafId}}}/{{$response requestId:top}}`,
+    });
+    expect(original?.items[1]).toMatchObject({ url });
+  });
+
   it('duplicates a whole project and saves the copy', async () => {
     await ws().duplicate('p1', null);
     expect(ws().projects.map((p) => p.name)).toEqual(['One', 'Two', 'One (copy)']);

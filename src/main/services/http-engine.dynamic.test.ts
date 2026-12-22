@@ -15,6 +15,7 @@ import type {
   Variable,
   VariableSource,
 } from '../../shared/models';
+import { parseTag } from '../../shared/inline';
 import { extractValue, HttpEngine } from './http-engine';
 import { VariableResolver } from './variable-resolver';
 
@@ -755,6 +756,204 @@ describe('HttpEngine dynamic variables', () => {
         e.testVariable('p1', dynamic('x', fromResponse({ path: '$.x' }))),
       ).rejects.toThrow('Variable {{x}}: JSONPath $.x matched nothing');
     });
+  });
+});
+
+describe('HttpEngine inline tags', () => {
+  let storage: InMemoryStorage;
+  let calls: { url: string; body: string }[];
+  const login = makeRequest({ id: 'src', name: 'Create User', url: 'http://api.test/token' });
+  const fetchImpl: typeof fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    calls.push({ url, body: typeof init?.body === 'string' ? init.body : '' });
+    return Promise.resolve(Response.json({ token: `t${calls.length}`, tag: '{{$uuid}}' }));
+  };
+  let e: HttpEngine;
+  const send = (request: Partial<RequestDefinition>, withCurl = false) =>
+    e.send({ sendId: 's', projectId: 'p1', request: makeRequest(request), withCurl });
+
+  beforeEach(async () => {
+    storage = new InMemoryStorage();
+    calls = [];
+    e = new HttpEngine(
+      new VariableResolver(),
+      storage,
+      new RecordingTelemetry(),
+      fetchImpl,
+      emptyJar,
+      unusedOAuth,
+    );
+    const other = makeRequest({ id: 'other', name: 'Other', url: 'http://api.test/other' });
+    await storage.workspace.saveProject(
+      makeProject({
+        id: 'p1',
+        items: [login],
+        variables: [variable('viaStatic', 'n={{$integer min:7 max:7}}')],
+      }),
+    );
+    await storage.workspace.saveProject(makeProject({ id: 'p2', items: [other] }));
+  });
+
+  it('generates a new value for every occurrence, also inside a static variable', async () => {
+    const text = '["{{$uuid}}","{{$uuid}}","{{$guid}}","{{viaStatic}}"]';
+    const result = await send(
+      { method: 'POST', url: 'http://a.test/', body: { type: 'json', text } },
+      true,
+    );
+    const values = JSON.parse(calls[0]?.body ?? '') as string[];
+    expect(values.slice(0, 3).every((v) => UUID.test(v))).toBe(true);
+    expect(new Set(values).size).toBe(4);
+    expect(values[3]).toBe('n=7');
+    expect(result.unresolved).toEqual([]);
+    expect(result.curl).toContain(calls[0]?.body); // The values actually sent.
+  });
+
+  it('takes a response value (sent once), never resolving tags inside it', async () => {
+    const token = '{{$response requestId:src path:%24.token}}';
+    await send({
+      url: `http://a.test/${token}`,
+      params: [{ key: 'q', value: token, enabled: true }],
+      headers: [{ key: 'X', value: '{{$response requestId:gone}}', enabled: false }],
+    });
+    expect(calls.map((c) => c.url)).toEqual(['http://api.test/token', 'http://a.test/t1?q=t1']);
+    const text = '{{$response requestId:src path:%24.tag}}';
+    await send({ method: 'POST', url: 'http://a.test/', body: { type: 'json', text } });
+    expect(calls.at(-1)?.body).toBe('{{$uuid}}');
+  });
+
+  it.each([
+    ['{{$response}}', 'From response → $: pick a source request'],
+    [
+      '{{$response requestId:src path:%24.id}}',
+      'From response "Create User" → $.id: JSONPath $.id matched nothing',
+    ],
+    // A request of another project is out of reach.
+    ['{{$response requestId:other}}', 'From response → $: the source request no longer exists'],
+    [
+      '{{$datetime offset:1000000000000 offsetUnit:days}}',
+      'Generated Date-time · ISO 8601 +1000000000000d: the date offset is out of range',
+    ],
+  ])('fails with a readable error: %s', async (tag, error) => {
+    expect((await send({ url: `http://a.test/${tag}` })).error).toBe(error);
+    expect(calls.some((c) => c.url.startsWith('http://a.test'))).toBe(false);
+  });
+
+  it('detects a cycle through inline tags', async () => {
+    const url = 'http://a.test/{{$response requestId:loop policy:always}}';
+    const loop = makeRequest({ id: 'loop', name: 'Loop', url });
+    await storage.workspace.saveProject(makeProject({ id: 'p1', items: [loop] }));
+    expect((await send(loop)).error).toContain('circular dependency on request "Loop"');
+  });
+
+  it('reports invalid tags as unresolved, and lets a variable with the same name win', async () => {
+    const url = 'http://a.test/{{$nope}}';
+    expect((await send({ url })).unresolved).toEqual(['$nope']);
+    await storage.workspace.saveProject(
+      makeProject({ id: 'p1', variables: [variable('$uuid', 'mine')] }),
+    );
+    await send({ url: 'http://a.test/{{$uuid}}' });
+    expect(calls.at(-1)?.url).toBe('http://a.test/mine');
+  });
+
+  it('resolves tags in every kind of field, and sends nothing for disabled rows', async () => {
+    const seven = '{{$integer min:7 max:7}}';
+    const on = { key: `k${seven}`, value: `v${seven}`, enabled: true };
+    const off = { ...on, key: 'off', value: '{{$response requestId:src}}', enabled: false };
+    const base = { method: 'POST', url: 'http://a.test/', params: [on, off], headers: [on, off] };
+    const text = { ...on, kind: 'text' as const };
+    const bodies: RequestDefinition['body'][] = [
+      { type: 'raw', language: 'text', text: seven },
+      { type: 'graphql', query: `{a(b:${seven})}`, variables: `{"c":${seven}}` },
+      { type: 'form-urlencoded', fields: [on, off] },
+      { type: 'multipart', fields: [text, { ...off, kind: 'text' }] },
+    ];
+    for (const body of bodies) {
+      const auth = { type: 'basic', username: seven, password: `p${seven}` } as const;
+      const request = makeRequest({ ...base, body, auth });
+      const { request: resolved, unresolved } = await e.resolve({ projectId: 'p1', request });
+      expect(unresolved).toEqual([]);
+      expect(resolved.auth).toMatchObject({ username: '7', password: 'p7' });
+      expect(resolved.params[0]).toMatchObject({ key: 'k7', value: 'v7' });
+      expect(resolved.headers[0]).toMatchObject({ key: 'k7', value: 'v7' });
+      const enabledOnly = JSON.stringify(resolved.body).replaceAll(off.value, '');
+      expect(enabledOnly).toContain('7');
+      expect(enabledOnly).not.toContain('{{');
+      expect((await send(request)).error).toBeUndefined();
+    }
+    expect(calls.map((c) => c.url)).toEqual(bodies.map(() => 'http://a.test/?k7=v7'));
+  });
+
+  it('sends a source once for a tag, a static variable holding a tag and a variable', async () => {
+    const tag = '{{$response requestId:src path:%24.token policy:always}}';
+    const source = parseTag(tag.slice(2, -2));
+    await storage.workspace.saveProject(
+      makeProject({
+        id: 'p1',
+        items: [login],
+        variables: [variable('dyn', '', source ? { source } : {}), variable('static', tag)],
+      }),
+    );
+    const { curl } = await send({ url: `http://a.test/${tag}/{{dyn}}/{{static}}` }, true);
+    expect(calls.map((c) => c.url)).toEqual(['http://api.test/token', 'http://a.test/t1/t1/t1']);
+    expect(curl).toContain('http://a.test/t1/t1/t1');
+  });
+
+  it('never reuses a response from another environment', async () => {
+    const url = 'http://a.test/{{$response requestId:src path:%24.token}}';
+    await send({ url });
+    await e.historyWritten();
+    await storage.environments.saveEnvironment(makeEnvironment({ id: 'prod' }));
+    await storage.settings.updateSettings({ activeEnvironmentId: 'prod' });
+    const curl = await e.curl({ projectId: 'p1', request: makeRequest({ url }) });
+    expect(curl).toContain('$response');
+    expect(calls).toHaveLength(2);
+    await send({ url });
+    expect(calls.map((c) => c.url)).toEqual([
+      'http://api.test/token',
+      'http://a.test/t1',
+      'http://api.test/token',
+      'http://a.test/t3',
+    ]);
+  });
+
+  it('cancelling while a tag waits for its source sends nothing more', async () => {
+    const e2 = new HttpEngine(
+      new VariableResolver(),
+      storage,
+      new RecordingTelemetry(),
+      (input, init) => {
+        calls.push({ url: input instanceof URL ? input.href : 'other', body: '' });
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            reject(new Error('aborted'));
+          });
+        });
+      },
+      emptyJar,
+      unusedOAuth,
+    );
+    const request = makeRequest({ url: 'http://a.test/{{$response requestId:src}}' });
+    const pending = e2.send({ sendId: 'c', projectId: 'p1', request });
+    await expect.poll(() => calls.length).toBe(1);
+    e2.cancel('c');
+    expect((await pending).error).toBe('Request cancelled');
+    expect(calls.map((c) => c.url)).toEqual(['http://api.test/token']);
+  });
+
+  it('Copy as cURL never sends: it uses the last response, else leaves the tag', async () => {
+    const url =
+      'http://a.test/?n={{$integer min:3 max:3}}&t={{$response requestId:src path:%24.token}}';
+    const args = { projectId: 'p1', request: makeRequest({ url }) };
+    expect(await e.curl(args)).toContain('n=3&t={{$response');
+    expect(calls).toEqual([]);
+    await send({ url });
+    await e.historyWritten();
+    expect(await e.curl(args)).toContain('n=3&t=t1');
+    expect(calls).toHaveLength(2);
+    const bad = makeRequest({ url: 'http://{{$response requestId:src path:%24.x}}' });
+    await expect(e.curl({ projectId: 'p1', request: bad })).rejects.toThrow(
+      'Invalid URL: http://{{Response ⇒ another request → $.x}}',
+    );
   });
 });
 

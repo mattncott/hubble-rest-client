@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { fieldText, setField } from '../../../test/support/codemirror';
 import type { KeyValue } from '../../shared/models';
 import { KeyValueTable } from './KeyValueTable';
 
@@ -11,21 +12,31 @@ const rows: KeyValue[] = [
 
 function setup(initial = rows) {
   const onChange = vi.fn<(rows: KeyValue[]) => void>();
-  render(<KeyValueTable rows={initial} onChange={onChange} testId="kv" keyPlaceholder="Header" />);
+  render(
+    <KeyValueTable
+      projectId="p"
+      rows={initial}
+      onChange={onChange}
+      testId="kv"
+      keyPlaceholder="Header"
+    />,
+  );
   const last = () => onChange.mock.lastCall?.[0];
   return { onChange, last };
 }
 const type = (testId: string, value: string) => {
-  fireEvent.change(screen.getByTestId(testId), { target: { value } });
+  if (testId.endsWith('-description')) {
+    fireEvent.change(screen.getByTestId(testId), { target: { value } });
+  } else setField(testId, value);
 };
 
 describe('KeyValueTable', () => {
   it('renders every row plus a trailing blank row without checkbox or delete', () => {
     setup();
-    expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'a');
+    expect(fieldText('kv-row-0-key')).toBe('a');
     expect(screen.getByTestId('kv-row-0-description')).toHaveProperty('value', 'first');
     expect(screen.getByTestId('kv-row-1-enabled')).toHaveProperty('checked', false);
-    expect(screen.getByTestId('kv-row-2-key')).toHaveProperty('placeholder', 'New header');
+    expect(screen.getByTestId('kv-row-2-key').getAttribute('aria-placeholder')).toBe('New header');
     expect(screen.queryByTestId('kv-row-2-enabled')).toBeNull();
     expect(screen.queryByTestId('kv-row-2-delete')).toBeNull();
     expect(screen.getByRole('columnheader', { name: 'Header' })).toBeTruthy();
@@ -66,14 +77,14 @@ describe('KeyValueTable', () => {
   it('works as a controlled component', () => {
     function Host() {
       const [state, setState] = useState<KeyValue[]>([]);
-      return <KeyValueTable rows={state} onChange={setState} testId="kv" />;
+      return <KeyValueTable projectId="p" rows={state} onChange={setState} testId="kv" />;
     }
     render(<Host />);
     type('kv-row-0-key', 'x');
     type('kv-row-1-key', 'y');
-    expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'x');
-    expect(screen.getByTestId('kv-row-1-key')).toHaveProperty('value', 'y');
-    expect(screen.getByTestId('kv-row-2-key')).toHaveProperty('value', '');
+    expect(fieldText('kv-row-0-key')).toBe('x');
+    expect(fieldText('kv-row-1-key')).toBe('y');
+    expect(fieldText('kv-row-2-key')).toBe('');
   });
 });
 
@@ -112,21 +123,34 @@ describe('KeyValueTable reordering', () => {
   it('moves the focused row with Alt+ArrowUp/Down, and focus follows it', async () => {
     function Stateful() {
       const [state, setState] = useState(three);
-      return <KeyValueTable rows={state} onChange={setState} testId="kv" />;
+      return <KeyValueTable projectId="p" rows={state} onChange={setState} testId="kv" />;
     }
     render(<Stateful />);
     const key = screen.getByTestId('kv-row-0-key');
     key.focus();
     fireEvent.keyDown(key, { key: 'ArrowDown', altKey: true });
-    expect(screen.getByTestId('kv-row-1-key')).toHaveProperty('value', 'a');
+    expect(fieldText('kv-row-1-key')).toBe('a');
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByTestId('kv-row-1-key'));
     });
     fireEvent.keyDown(screen.getByTestId('kv-row-1-key'), { key: 'ArrowUp', altKey: true });
-    expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'a');
+    expect(fieldText('kv-row-0-key')).toBe('a');
     // No move past the ends, and plain arrows do nothing.
     fireEvent.keyDown(screen.getByTestId('kv-row-0-key'), { key: 'ArrowUp', altKey: true });
     fireEvent.keyDown(screen.getByTestId('kv-row-0-key'), { key: 'ArrowDown' });
-    expect(screen.getByTestId('kv-row-0-key')).toHaveProperty('value', 'a');
+    expect(fieldText('kv-row-0-key')).toBe('a');
+  });
+
+  it('ignores Alt+arrows pressed in the settings dialog of a tag in the row', () => {
+    const rows = [
+      { key: 'a', value: '{{$response}}', enabled: true },
+      { key: 'b', value: '', enabled: true },
+    ];
+    const { onChange } = setup(rows);
+    fireEvent.click(screen.getByTestId('tag-chip'));
+    fireEvent.keyDown(screen.getByTestId('dynamic-request'), { key: 'ArrowDown', altKey: true });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByTestId('kv-row-0-value'), { key: 'ArrowDown', altKey: true });
+    expect(onChange).toHaveBeenCalledOnce();
   });
 });

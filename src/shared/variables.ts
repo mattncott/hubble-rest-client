@@ -51,6 +51,7 @@ export function lookupVariable(name: string, scopes: VariableScope[]): VariableM
  * Replaces every `{{name}}` in `text`, recursively up to MAX_VARIABLE_DEPTH.
  * Dynamic variables take their value from `dynamic` (used as-is: never resolved again, so a
  * response cannot pull other variables into a request); without one they stay unresolved.
+ * Names no scope defines may be inline tags: `inline` gives their value, also used as-is.
  * Names that cannot be resolved (or that cycle) are left as-is and added to `unresolved`.
  */
 export function resolveTemplate(
@@ -58,27 +59,31 @@ export function resolveTemplate(
   scopes: VariableScope[],
   unresolved = new Set<string>(),
   dynamic?: ReadonlyMap<string, string>,
+  inline?: (name: string) => string | undefined,
 ): string {
   const resolve = (input: string, depth: number): string =>
     input.replace(VARIABLE_PATTERN, (match, name: string) => {
       const found = lookupVariable(name, scopes);
-      const value = found?.source ? dynamic?.get(name) : found?.value;
+      const literal = !found || found.source !== undefined;
+      const value = !found ? inline?.(name) : found.source ? dynamic?.get(name) : found.value;
       if (value === undefined || depth >= MAX_VARIABLE_DEPTH) {
         unresolved.add(name);
         return match;
       }
-      return found?.source ? value : resolve(value, depth + 1);
+      return literal ? value : resolve(value, depth + 1);
     });
   return resolve(text, 0);
 }
 
 /**
  * Every dynamic variable `texts` use, directly or through static variables, with its scope.
- * Only these are generated or fetched for a send.
+ * Only these are generated or fetched for a send. Names no scope defines are added to
+ * `undefinedNames` (they may be inline tags).
  */
 export function collectDynamic(
   texts: string[],
   scopes: VariableScope[],
+  undefinedNames = new Set<string>(),
 ): Map<string, { variable: Variable; scope: VariableScope }> {
   const used = new Map<string, { variable: Variable; scope: VariableScope }>();
   const seen = new Set<string>();
@@ -90,6 +95,7 @@ export function collectDynamic(
       const found = findVariable(name, scopes);
       if (found?.variable.source) used.set(name, found);
       else if (found) walk(found.variable.value, depth + 1);
+      else undefinedNames.add(name);
     }
   };
   for (const text of texts) walk(text, 0);

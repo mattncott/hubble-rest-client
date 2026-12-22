@@ -569,3 +569,87 @@ describe('ImportExportService dynamic variable review fixes', () => {
     ]);
   });
 });
+
+describe('ImportExportService inline tags', () => {
+  const tag = '{{$response requestId:login path:%24.id}}';
+  const row = { key: 'k', value: `a${tag}`, enabled: false };
+  const project = () =>
+    makeProject({
+      id: 'p1',
+      name: 'API',
+      variables: [variable('v', tag), variable('$city', 'Leeds')],
+      items: [
+        makeRequest({ id: 'login', name: 'Login' }),
+        makeRequest({
+          id: 'use',
+          name: 'Use',
+          url: 'http://x/{{$firstName}}/{{$timestampMs}}',
+          params: [{ key: 'c', value: '{{$city}}{{$randomColor}}', enabled: true }],
+          headers: [row],
+          auth: { type: 'bearer', token: tag },
+          body: { type: 'json', text: '{"d":"{{$datetime}}","i":{{$integer max:9}}}' },
+        }),
+      ],
+    });
+  const text = () => {
+    const env = makeEnvironment({ id: 'e1', name: 'Dev', variables: [variable('t', tag)] });
+    return JSON.stringify(buildHubbleExport([project()], [env], '1'));
+  };
+
+  it('warns about requests and values with from-response tags, once per source', () => {
+    expect(parseImport(text()).warnings).toEqual({
+      [FROM_RESPONSE_IMPORTED]: ['API: v → Login', 'Dev: t → Login', 'API: Use → Login'],
+    });
+  });
+
+  it('round-trips tags through a Hubble export, keeping a token that is only a tag', async () => {
+    await service.import(text(), 'replace');
+    const { content } = await service.exportHubble(null, false);
+    expect(parseImport(content).projects[0]?.items).toEqual(project().items);
+  });
+
+  it('drops secret auth fields that mix a tag with plain text from an export', async () => {
+    const auth = { type: 'basic', username: `u${tag}`, password: `hunter2${tag}` } as const;
+    const request = makeRequest({ id: 'mix', auth });
+    await storage.saveProject(makeProject({ id: 'p1', items: [request] }));
+    for (const { content } of [
+      await service.exportHubble(null, false),
+      ...(await service.exportPostman(false)).files,
+    ]) {
+      expect(content).not.toContain('hunter2');
+    }
+    expect((await service.exportHubble(null, true)).content).toContain('hunter2');
+  });
+
+  it('points tags at the copied requests on a copy import', async () => {
+    await service.import(text(), 'replace');
+    await service.import(text(), 'copy');
+    const copied = (await storage.listProjects()).find((p) => p.id !== 'p1');
+    const next = tag.replace('login', copied?.items[0]?.id ?? '');
+    expect(next).not.toBe(tag);
+    expect(copied?.variables[0]?.value).toBe(next);
+    expect(copied?.items[1]).toMatchObject({
+      auth: { token: next },
+      headers: [{ value: `a${next}` }],
+    });
+    const environments = await storage.listEnvironments();
+    expect(environments.map((e) => e.variables[0]?.value)).toEqual([tag, next]);
+  });
+
+  it('exports tags to Postman as its dynamic variables, or empty with a warning', async () => {
+    await storage.saveProject(project());
+    const { files, warnings } = await service.exportPostman(true);
+    const content = files[0]?.content ?? '';
+    expect(content).toContain('http://x/{{$randomFirstName}}/?c={{$city}}{{$randomColor}}');
+    expect(content).toContain('{{$isoTimestamp}}');
+    expect(content).not.toContain('$response');
+    expect(warnings).toEqual({
+      [DYNAMIC_EXPORTED_EMPTY]: [
+        'API: Use (Generated ⇒ Unix timestamp (ms))',
+        'API: Use (From response)',
+        'API: Use (Generated ⇒ Random integer · 0–9)',
+        'API: v (From response)',
+      ],
+    });
+  });
+});

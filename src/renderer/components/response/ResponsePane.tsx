@@ -3,10 +3,13 @@ import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import CodeMirror from '@uiw/react-codemirror';
 import { useState } from 'react';
+import { friendlyText } from '../../../shared/inline';
 import type { HistoryEntry, HistorySummary, ResponseResult } from '../../../shared/models';
 import { api, errorText } from '../../api';
+import { requestName } from '../../hooks/useVariables';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
+import { useWorkspace } from '../../stores/workspace-store';
 import { editorTheme, highlighting } from '../editor/codemirror';
 import { Menu, type MenuItem } from '../Menu';
 import { formatBytes, formatMs, isJsonType, prettyJson } from './format';
@@ -29,6 +32,10 @@ export function ResponsePane() {
   const latest = useTabs((s) => (s.activeId ? s.responses[s.activeId] : undefined));
   const viewing = useTabs((s) => (s.activeId ? s.viewing[s.activeId] : undefined));
   const sending = useTabs((s) => (s.activeId ? Boolean(s.sending[s.activeId]) : false));
+  // Selects the finished text: with `s.projects`, every edit would format the whole body again.
+  const viewingUrl = useWorkspace((s) =>
+    viewing ? friendlyText(viewing.url, (id) => requestName(s.projects, id)) : '',
+  );
   const response: ResponseResult | undefined = viewing ? { ...viewing, unresolved: [] } : latest;
 
   return (
@@ -65,7 +72,7 @@ export function ResponsePane() {
           <span>
             Viewing history from {time(viewing.timestamp)}:{' '}
             <span className="mono">
-              {viewing.method} {viewing.url}
+              {viewing.method} {viewingUrl}
             </span>
           </span>
           <button

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeFolder, makeProject, makeRequest, variable } from '../../test/support/builders';
-import type { TreeItem } from './models';
+import type { Auth, Body, TreeItem } from './models';
 import {
   cloneWithNewIds,
   copyProject,
@@ -106,6 +106,52 @@ describe('tree helpers', () => {
     expect(copy.id).not.toBe(project.id);
     expect(findItem(copy.items, deep.id)).toBeUndefined();
     expect(countRequests(copy.items)).toBe(2);
+  });
+
+  it('copyProject points tags in every templated field at the copied requests', () => {
+    const tag = '{{$response requestId:src path:%24.id}}';
+    const row = { key: tag, value: tag, enabled: false };
+    const auths: Auth[] = [
+      { type: 'bearer', token: tag, prefix: tag },
+      { type: 'basic', username: tag, password: tag },
+      { type: 'apikey', key: tag, value: tag, addTo: 'query' },
+      {
+        type: 'oauth2',
+        grantType: 'authorization_code',
+        clientAuth: 'header',
+        accessTokenUrl: tag,
+        authUrl: tag,
+        clientId: tag,
+        clientSecret: tag,
+        scope: tag,
+        redirectUri: tag,
+        accessToken: tag,
+        refreshToken: tag,
+        expiresAt: null,
+        headerPrefix: tag,
+      },
+    ];
+    const bodies: Body[] = [
+      { type: 'json', text: tag },
+      { type: 'graphql', query: tag, variables: tag },
+      { type: 'form-urlencoded', fields: [row] },
+      { type: 'multipart', fields: [{ ...row, kind: 'text' }] },
+    ];
+    const users = [
+      ...auths.map((auth) => makeRequest({ url: tag, params: [row], headers: [row], auth })),
+      ...bodies.map((body) => makeRequest({ body })),
+    ];
+    const project = makeProject({
+      items: [makeRequest({ id: 'src' }), makeFolder(users)],
+      variables: [variable('v', tag)],
+    });
+    const copy = copyProject(project, '2026-02-02T00:00:00.000Z');
+    const text = JSON.stringify(copy);
+    expect(text).not.toContain('requestId:src');
+    const count = (s: string, part: string) => s.split(part).length - 1;
+    expect(count(text, `requestId:${copy.items[0]?.id ?? ''} path`)).toBe(
+      count(JSON.stringify(project), 'requestId:src'),
+    );
   });
 
   it('copyProject points from-response variables at the copied requests', () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_RESPONSE_SOURCE, formatTag } from '../../../shared/inline';
 import { beautifyJson, findJsonError } from './json';
 
 describe('findJsonError', () => {
@@ -68,6 +69,15 @@ describe('beautifyJson', () => {
   it('uses a custom indent and tolerates stray closing brackets', () => {
     expect(beautifyJson('{"a":1}', '\t')).toBe('{\n\t"a": 1\n}');
     expect(beautifyJson(']')).toBe('\n]');
+  });
+
+  it('keeps inline tags exactly, in and out of strings', () => {
+    const tag = `{{${formatTag({ ...DEFAULT_RESPONSE_SOURCE, requestId: 'r', path: '$["a b"]:{x}, y' })}}}`;
+    const text = `{"a":"${tag}","b":${tag},"c":[${tag}]}`;
+    expect(findJsonError(text)).toBeNull();
+    expect(beautifyJson(text)).toBe(
+      `{\n  "a": "${tag}",\n  "b": ${tag},\n  "c": [\n    ${tag}\n  ]\n}`,
+    );
   });
 
   it('treats a lone "{{" that is not a variable as a bracket', () => {

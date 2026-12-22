@@ -1,4 +1,5 @@
 /** Immutable helpers for the project tree. Pure; used by main and renderer. */
+import { mapRequestText, remapTags } from './inline';
 import type { Folder, Id, Project, RequestDefinition, TreeItem, Variable } from './models';
 
 export function newId(): Id {
@@ -118,21 +119,40 @@ export function requestIdMap(original: TreeItem[], copy: TreeItem[]): Map<Id, Id
   return new Map(oldIds.map((id, i) => [id, newIds[i] ?? id]));
 }
 
-/** Points from-response variables whose source request was copied at the copy. */
+/** Points from-response variables (and tags in values) whose source was copied at the copy. */
 export function remapSources(variables: Variable[], ids: ReadonlyMap<Id, Id>): Variable[] {
   return variables.map((v) => {
+    const value = remapTags(v.value, ids);
     const next = v.source?.kind === 'response' ? ids.get(v.source.requestId) : undefined;
-    return next !== undefined && v.source ? { ...v, source: { ...v.source, requestId: next } } : v;
+    return next !== undefined && v.source
+      ? { ...v, value, source: { ...v.source, requestId: next } }
+      : { ...v, value };
   });
 }
 
+/** Points from-response tags anywhere in the items' requests at the copies in `ids`. */
+function remapItems<T extends TreeItem>(items: T[], ids: ReadonlyMap<Id, Id>): T[] {
+  return items.map((item) =>
+    item.kind === 'folder'
+      ? { ...item, items: remapItems(item.items, ids) }
+      : { ...item, ...mapRequestText(item, (text) => remapTags(text, ids), true) },
+  );
+}
+
+/** Copies items with fresh ids; tags that point at a copied request follow it. */
+export function copyItems<T extends TreeItem>(items: T[]): { items: T[]; ids: Map<Id, Id> } {
+  const copies = items.map(cloneWithNewIds);
+  const ids = requestIdMap(items, copies);
+  return { items: remapItems(copies, ids), ids };
+}
+
 export function copyProject(project: Project, now: string): Project {
-  const items = project.items.map(cloneWithNewIds);
+  const { items, ids } = copyItems(project.items);
   const clone = structuredClone(project);
   return {
     ...clone,
     // From-response variables follow their source request into the copy.
-    variables: remapSources(clone.variables, requestIdMap(project.items, items)),
+    variables: remapSources(clone.variables, ids),
     id: newId(),
     name: `${project.name} (copy)`,
     items,

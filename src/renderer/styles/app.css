@@ -811,23 +811,55 @@ code,
   min-width: 0;
 }
 
-.url-editor .cm-editor,
-.url-editor .cm-scroller {
-  background: transparent;
-  overflow: hidden;
+/* A one-line CodeMirror field: it looks like the native input whose class it is given. */
+.single-line {
+  min-width: 0;
 }
 
-.url-editor .cm-content {
+.single-line .cm-editor {
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+
+.single-line .cm-scroller {
+  background: transparent;
+  overflow: hidden;
+  line-height: inherit;
+}
+
+.single-line .cm-content {
   padding: 0;
   white-space: pre;
 }
 
-.url-editor .cm-line {
+.single-line .cm-line {
   padding: 0;
 }
 
-.url-editor .cm-placeholder {
+.single-line .cm-placeholder {
   color: var(--text-faint);
+  -webkit-text-security: none;
+}
+
+/* The line fills the box, so a click anywhere in it reaches the text. */
+.single-line.kv-input,
+.single-line.input {
+  padding: 0 8px;
+  line-height: 27px;
+}
+
+.single-line.input {
+  line-height: 26px;
+}
+
+.single-line.kv-input:focus-within,
+.single-line.input:focus-within {
+  border-color: var(--focus-ring);
+}
+
+.single-line.masked .cm-content {
+  -webkit-text-security: disc;
 }
 
 .send-button {

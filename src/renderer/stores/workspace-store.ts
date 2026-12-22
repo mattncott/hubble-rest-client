@@ -11,7 +11,7 @@ import {
   type TreeItem,
 } from '../../shared/models';
 import {
-  cloneWithNewIds,
+  copyItems,
   copyProject,
   findItem,
   findParentId,
@@ -228,7 +228,8 @@ export const useWorkspace = create<WorkspaceState>()((set, get) => {
       const item = findItem(project.items, itemId);
       const parentId = findParentId(project.items, itemId);
       if (!item || parentId === undefined) return;
-      const copy: TreeItem = { ...cloneWithNewIds(item), name: `${item.name} (copy)` };
+      const [clone = item] = copyItems([item]).items;
+      const copy: TreeItem = { ...clone, name: `${item.name} (copy)` };
       commit(projectId, (p) => ({ ...p, items: insertItem(p.items, parentId, copy, itemId) }));
     },
 

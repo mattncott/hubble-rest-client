@@ -74,4 +74,17 @@ describe('buildTreeRows', () => {
     ]);
     expect(summary(buildTreeRows(projects, {}, 'admin'))).toEqual(['project:p2+']);
   });
+
+  it('finds a URL with an inline tag by the words the tag shows', () => {
+    const items = [
+      makeRequest({ id: 'src', name: 'Create' }),
+      makeRequest({ id: 'use', name: 'Use', url: '/{{$response requestId:src path:%24.id}}' }),
+    ];
+    const tree = [makeProject({ id: 'p', items })];
+    expect(summary(buildTreeRows(tree, {}, 'create → $.id'))).toEqual([
+      'project:p+',
+      '  request:use',
+    ]);
+    expect(buildTreeRows(tree, {}, 'requestId')).toEqual([]);
+  });
 });

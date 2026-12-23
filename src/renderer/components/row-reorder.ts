@@ -43,6 +43,8 @@ export function useRowReorder<T>(rows: T[], onChange: (rows: T[]) => void, onMov
         setDragging(null);
       },
       onKeyDown: (e: KeyboardEvent<HTMLTableRowElement>) => {
+        // React events also bubble here from a dialog a cell opened.
+        if (!e.currentTarget.contains(e.target as Node)) return;
         if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
         e.preventDefault();
         const to = index + (e.key === 'ArrowUp' ? -1 : 1);
@@ -52,7 +54,7 @@ export function useRowReorder<T>(rows: T[], onChange: (rows: T[]) => void, onMov
         // Rows are keyed by index: move focus to the same cell of the row's new position.
         setTimeout(() => {
           body?.rows[to]?.cells[cell.cellIndex]
-            ?.querySelector<HTMLElement>('input, button, select')
+            ?.querySelector<HTMLElement>('.cm-content, input, button, select')
             ?.focus();
         }, 0);
       },

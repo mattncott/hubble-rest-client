@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fieldText, setField } from '../../../../test/support/codemirror';
 import { makeProject, makeRequest } from '../../../../test/support/builders';
 import { installFakeApi, resetStores, type FakeApi } from '../../../../test/support/renderer';
 import type { OAuth2Auth, OAuthTokens, RequestDefinition } from '../../../shared/models';
@@ -29,6 +30,8 @@ const oauth2 = (patch: Partial<OAuth2Auth> = {}): OAuth2Auth => ({
   ...patch,
 });
 
+const isMasked = (testId: string) => screen.getByTestId(testId).closest('.masked') !== null;
+
 type Updater = (r: RequestDefinition) => RequestDefinition;
 
 function setup(request: RequestDefinition) {
@@ -52,27 +55,27 @@ describe('AuthEditor', () => {
   it('edits the token and prefix', () => {
     const bearer = makeRequest({ auth: { type: 'bearer', token: 'abc' } });
     const apply = setup(bearer);
-    expect(screen.getByTestId('auth-prefix')).toHaveProperty('value', 'Bearer');
-    fireEvent.change(screen.getByTestId('auth-token'), { target: { value: '{{token}}' } });
+    expect(fieldText('auth-prefix')).toBe('Bearer');
+    setField('auth-token', '{{token}}');
     expect(apply()?.auth).toEqual({ type: 'bearer', token: '{{token}}' });
-    fireEvent.change(screen.getByTestId('auth-prefix'), { target: { value: 'Token' } });
+    setField('auth-prefix', 'Token');
     expect(apply()?.auth).toEqual({ type: 'bearer', token: 'abc', prefix: 'Token' });
   });
 
   it('leaves the request alone if auth changed to none before the edit applies', () => {
     const apply = setup(makeRequest({ auth: { type: 'bearer', token: 'abc' } }));
     const none = makeRequest();
-    fireEvent.change(screen.getByTestId('auth-token'), { target: { value: 'x' } });
+    setField('auth-token', 'x');
     expect(apply(none)).toBe(none);
-    fireEvent.change(screen.getByTestId('auth-prefix'), { target: { value: 'y' } });
+    setField('auth-prefix', 'y');
     expect(apply(none)).toBe(none);
   });
 
   it('hides the token until shown', () => {
     setup(makeRequest({ auth: { type: 'bearer', token: 'abc' } }));
-    expect(screen.getByTestId('auth-token')).toHaveProperty('type', 'password');
+    expect(isMasked('auth-token')).toBe(true);
     fireEvent.click(screen.getByTestId('auth-token-toggle'));
-    expect(screen.getByTestId('auth-token')).toHaveProperty('type', 'text');
+    expect(isMasked('auth-token')).toBe(false);
     expect(screen.getByTestId('auth-token-toggle').textContent).toBe('Hide');
   });
 
@@ -91,8 +94,8 @@ describe('AuthEditor', () => {
 
   it('edits basic and API key fields, masking the secrets', () => {
     const apply = setup(makeRequest({ auth: { type: 'basic', username: 'u', password: 'p' } }));
-    expect(screen.getByTestId('auth-password')).toHaveProperty('type', 'password');
-    fireEvent.change(screen.getByTestId('auth-username'), { target: { value: 'me' } });
+    expect(isMasked('auth-password')).toBe(true);
+    setField('auth-username', 'me');
     expect(apply()?.auth).toEqual({ type: 'basic', username: 'me', password: 'p' });
   });
 
@@ -100,7 +103,7 @@ describe('AuthEditor', () => {
     const apply = setup(
       makeRequest({ auth: { type: 'apikey', key: 'k', value: 'v', addTo: 'header' } }),
     );
-    expect(screen.getByTestId('auth-value')).toHaveProperty('type', 'password');
+    expect(isMasked('auth-value')).toBe(true);
     fireEvent.change(screen.getByTestId('auth-addTo'), { target: { value: 'query' } });
     expect(apply()?.auth).toMatchObject({ addTo: 'query' });
   });
@@ -115,7 +118,7 @@ describe('AuthEditor', () => {
     expect(apply()?.auth).toMatchObject({ grantType: 'client_credentials' });
     fireEvent.change(screen.getByTestId('auth-clientAuth'), { target: { value: 'body' } });
     expect(apply()?.auth).toMatchObject({ clientAuth: 'body' });
-    fireEvent.change(screen.getByTestId('auth-scope'), { target: { value: 'read' } });
+    setField('auth-scope', 'read');
     expect(apply()?.auth).toMatchObject({ scope: 'read' });
   });
 

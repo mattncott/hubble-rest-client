@@ -201,10 +201,15 @@ export class OAuthService {
       throw new Error(`Token request failed (${String(response.status)}): ${reason}`);
     }
     const expiresIn = Number(data.expires_in);
+    const refreshToken =
+      typeof data.refresh_token === 'string' ? data.refresh_token : (params.refresh_token ?? '');
+    // Tokens are stored in template fields: a server must not be able to plant a variable or tag.
+    if (accessToken.includes('{{') || refreshToken.includes('{{')) {
+      throw new Error('Token request failed: the server sent a token containing "{{"');
+    }
     return {
       accessToken,
-      refreshToken:
-        typeof data.refresh_token === 'string' ? data.refresh_token : (params.refresh_token ?? ''),
+      refreshToken,
       expiresAt: Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : null,
     };
   }

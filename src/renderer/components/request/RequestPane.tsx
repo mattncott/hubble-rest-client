@@ -79,6 +79,7 @@ function RequestEditor({ projectId, request }: { projectId: string; request: Req
         {tab === 'params' && (
           <div className="table-scroll">
             <KeyValueTable
+              projectId={projectId}
               rows={request.params}
               testId="params"
               onChange={(params) => {
@@ -90,6 +91,7 @@ function RequestEditor({ projectId, request }: { projectId: string; request: Req
         {tab === 'headers' && (
           <div className="table-scroll">
             <KeyValueTable
+              projectId={projectId}
               rows={request.headers}
               testId="headers"
               keyPlaceholder="Header"

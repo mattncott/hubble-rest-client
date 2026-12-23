@@ -48,6 +48,17 @@ describe('QuickSearch', () => {
     expect(screen.getByText('No matching requests.')).toBeTruthy();
   });
 
+  it('finds an inline tag by the words it shows, not by its encoded text', () => {
+    const url = '/{{$response requestId:src path:%24.id}}';
+    const items = [makeRequest({ id: 'src', name: 'Create' }), makeRequest({ id: 'use', url })];
+    resetStores({ projects: [makeProject({ items })] });
+    render(<QuickSearch />);
+    search('response create $.id');
+    expect(results()).toEqual(['quick-search-result-use']);
+    search('requestId');
+    expect(results()).toEqual([]);
+  });
+
   it('moves the highlight with the arrows and opens the highlighted request with Enter', () => {
     render(<QuickSearch />);
     const input = screen.getByTestId('quick-search-input');

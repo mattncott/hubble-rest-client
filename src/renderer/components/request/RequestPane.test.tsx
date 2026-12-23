@@ -1,5 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fieldText, setField } from '../../../../test/support/codemirror';
 import { makeProject, makeRequest } from '../../../../test/support/builders';
 import { installFakeApi, resetStores } from '../../../../test/support/renderer';
 import { findRequest } from '../../../shared/tree';
@@ -75,16 +76,35 @@ describe('RequestPane', () => {
   it('edits go to the store and pin a preview tab', () => {
     useTabs.getState().open('p1', 'plain', false);
     render(<RequestPane onNewRequest={vi.fn()} />);
-    fireEvent.change(screen.getByTestId('params-row-0-value'), { target: { value: '9' } });
+    setField('params-row-0-value', '9');
     expect(stored('plain')?.params[0]?.value).toBe('9');
     expect(useTabs.getState().tabs[0]?.preview).toBe(false);
 
     fireEvent.click(tab('headers'));
-    fireEvent.change(screen.getByTestId('headers-row-0-key'), { target: { value: 'X-New' } });
+    setField('headers-row-0-key', 'X-New');
     expect(stored('plain')?.headers[0]?.key).toBe('X-New');
 
     fireEvent.click(tab('auth'));
     expect(screen.getByTestId('auth-type')).toBeTruthy();
+  });
+
+  it("switching tabs never brings one request's text into another's fields", () => {
+    useTabs.getState().open('p1', 'plain', true);
+    useTabs.getState().open('p1', 'rich', true);
+    render(<RequestPane onNewRequest={vi.fn()} />);
+    fireEvent.click(tab('headers'));
+    setField('headers-row-0-value', 'rich only');
+    act(() => {
+      useTabs.getState().activate('plain');
+    });
+    fireEvent.click(tab('headers'));
+    expect(fieldText('headers-row-0-value')).toBe('y');
+    const undo = { key: 'z', ctrlKey: true };
+    fireEvent.keyDown(screen.getByTestId('headers-row-0-value'), undo);
+    fireEvent.keyDown(screen.getByTestId('url-input'), undo);
+    expect(fieldText('headers-row-0-value')).toBe('y');
+    expect(stored('plain')).toMatchObject({ url: 'http://localhost/', headers: [{ value: 'y' }] });
+    expect(stored('rich')?.headers).toEqual([{ key: '', value: 'rich only', enabled: true }]);
   });
 
   it('edits and clears the docs', () => {

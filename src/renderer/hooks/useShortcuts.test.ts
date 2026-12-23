@@ -84,6 +84,15 @@ describe('useShortcuts', () => {
     expect(ui().urlFocusRequest).not.toBe(before);
   });
 
+  it("Ctrl+P does not open search behind a field's own dialog", () => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.append(dialog);
+    expect(press('p', { ctrl: true })).toBe(false);
+    expect(ui().modal).toBeNull();
+    dialog.remove();
+  });
+
   it('Ctrl+Shift+F beautifies the active JSON body', () => {
     tabs().activate('a');
     press('F', { ctrl: true, shift: true });

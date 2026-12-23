@@ -23,6 +23,9 @@ import {
   METHOD_PATTERN,
 } from './constants';
 
+// The renderer uses these schemas too and its CSP forbids eval: never compile parsers.
+z.config({ jitless: true });
+
 /** Ids become file names, so they are restricted to a safe alphabet. */
 const id = z.string().regex(ID_PATTERN, 'Invalid id');
 const name = z.string().max(500);

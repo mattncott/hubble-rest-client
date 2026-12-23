@@ -1,3 +1,4 @@
+import { mapRequestText, responseTags } from '../../../shared/inline';
 import type { ImportConflictMode, ImportInspection } from '../../../shared/ipc-contract';
 import {
   SECRET_AUTH_FIELDS,
@@ -36,7 +37,8 @@ import {
 import { addWarning, type Warnings } from './warnings';
 
 export const FILE_PATHS_CLEARED = 'File paths were cleared; pick the files again';
-export const FROM_RESPONSE_IMPORTED = 'From-response variables (send other requests automatically)';
+export const FROM_RESPONSE_IMPORTED =
+  'From-response variables and requests (send other requests automatically)';
 
 interface ParsedImport {
   kind: ImportKind;
@@ -196,16 +198,33 @@ export function parseImport(text: string): ParsedImport {
   const requestName = (id: Id): string =>
     projects.map((p) => findRequest(p.items, id)).find(Boolean)?.name ??
     'a request not in this file';
+  const warn = (subject: string, sourceIds: Id[]): void => {
+    for (const id of new Set(sourceIds)) {
+      addWarning(parsed.warnings, FROM_RESPONSE_IMPORTED, `${subject} → ${requestName(id)}`);
+    }
+  };
   for (const owner of [...projects, ...parsed.environments]) {
     for (const v of owner.variables) {
-      if (v.source?.kind === 'response') {
-        addWarning(
-          parsed.warnings,
-          FROM_RESPONSE_IMPORTED,
-          `${owner.name}: ${v.key} → ${requestName(v.source.requestId)}`,
-        );
-      }
+      const sources = v.source ? [v.source] : responseTags(v.value);
+      warn(
+        `${owner.name}: ${v.key}`,
+        sources.flatMap((s) => (s.kind === 'response' ? [s.requestId] : [])),
+      );
     }
+  }
+  for (const project of projects) {
+    forEachRequest(project.items, (r) => {
+      const ids: Id[] = [];
+      mapRequestText(
+        r,
+        (text) => {
+          ids.push(...responseTags(text).map((s) => s.requestId));
+          return text;
+        },
+        true,
+      );
+      warn(`${project.name}: ${r.name}`, ids);
+    });
   }
   return { ...parsed, projects };
 }

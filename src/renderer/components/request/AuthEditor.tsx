@@ -9,6 +9,7 @@ import { findRequest } from '../../../shared/tree';
 import { api, errorText } from '../../api';
 import { useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
+import { SingleLineInput } from '../editor/SingleLineInput';
 import { useWorkspace } from '../../stores/workspace-store';
 
 interface AuthEditorProps {
@@ -62,6 +63,7 @@ const previousAuth = new Map<string, Auth>();
 
 /** Text input with a label; secrets are masked until shown. Ids double as test ids. */
 function Field({
+  projectId,
   name,
   label,
   value,
@@ -69,6 +71,7 @@ function Field({
   placeholder,
   onChange,
 }: {
+  projectId: string;
   name: string;
   label: string;
   value: string;
@@ -79,21 +82,23 @@ function Field({
   const [shown, setShown] = useState(false);
   const id = `auth-${name}`;
   const input = (
-    <input
+    <SingleLineInput
+      projectId={projectId}
       id={id}
+      labelledBy={`${id}-label`}
       className="input mono"
-      type={secret && !shown ? 'password' : 'text'}
+      masked={secret && !shown}
       value={value}
       placeholder={placeholder ?? 'Value or {{variable}}'}
-      data-testid={id}
-      onChange={(e) => {
-        onChange(e.target.value);
-      }}
+      testId={id}
+      onChange={onChange}
     />
   );
   return (
     <>
-      <label htmlFor={id}>{label}</label>
+      <label id={`${id}-label`} onClick={() => document.getElementById(id)?.focus()}>
+        {label}
+      </label>
       {secret ? (
         <div className="input-with-button">
           {input}
@@ -124,6 +129,7 @@ export function AuthEditor({ projectId, request, onChange }: AuthEditorProps) {
   };
   const field = (name: string, label: string, value: string, secret = false) => (
     <Field
+      projectId={projectId}
       name={name}
       label={label}
       value={value}

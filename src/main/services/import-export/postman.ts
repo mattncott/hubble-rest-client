@@ -9,7 +9,6 @@ import {
   type Auth,
   type Body,
   type Environment,
-  type GeneratorType,
   type KeyValue,
   type MultipartField,
   type Project,
@@ -18,7 +17,7 @@ import {
   type TreeItem,
   type Variable,
 } from '../../../shared/models';
-import { DEFAULT_INTEGER_RANGE } from '../../../shared/dynamic';
+import { mapRequestText, mapTags, postmanName, tagLabel } from '../../../shared/inline';
 import { buildQuery, isLoopbackHttpUrl, splitUrl } from '../../../shared/url';
 import { addWarning, type Warnings } from './warnings';
 
@@ -338,11 +337,23 @@ function convertVariable(raw: unknown): Variable[] {
 // ── Export ──────────────────────────────────────────────────────────────
 
 export function exportCollection(project: Project, warnings: Warnings = {}): Json {
+  // A variable with exactly a tag's name wins over the tag, so it is exported as a variable.
+  const defined = new Set(project.variables.filter((v) => v.enabled).map((v) => v.key));
   const exportItems = (items: TreeItem[]): Json[] =>
     items.map((item) =>
       item.kind === 'folder'
         ? { id: item.id, name: item.name, item: exportItems(item.items) }
-        : { id: item.id, name: item.name, request: exportRequest(item) },
+        : {
+            id: item.id,
+            name: item.name,
+            request: exportRequest(
+              mapRequestText(
+                item,
+                (text) => exportTags(text, `${project.name}: ${item.name}`, warnings, defined),
+                true,
+              ),
+            ),
+          },
     );
   return {
     info: { _postman_id: project.id, name: project.name, schema: POSTMAN_SCHEMA_V21 },
@@ -370,45 +381,34 @@ export function exportEnvironment(env: Environment, warnings: Warnings = {}): Js
   };
 }
 
-/** Generators with a Postman dynamic variable of the same meaning. */
-const POSTMAN_GENERATORS: Partial<Record<GeneratorType, string>> = {
-  uuid: '$guid',
-  timestamp: '$timestamp',
-  firstName: '$randomFirstName',
-  lastName: '$randomLastName',
-  fullName: '$randomFullName',
-  email: '$randomEmail',
-  phone: '$randomPhoneNumber',
-  street: '$randomStreetAddress',
-  city: '$randomCity',
-  country: '$randomCountry',
-  company: '$randomCompanyName',
-  boolean: '$randomBoolean',
-  word: '$randomLoremWord',
-  sentence: '$randomLoremSentence',
-};
-
 export const DYNAMIC_EXPORTED_EMPTY = 'Dynamic variables exported empty (no Postman equivalent)';
+
+/** Inline tags become Postman dynamic variables, or empty with a warning naming `owner`. */
+function exportTags(
+  text: string,
+  owner: string,
+  warnings: Warnings,
+  defined: ReadonlySet<string> = new Set(),
+): string {
+  return mapTags(text, (source, tag) => {
+    if (defined.has(tag)) return undefined;
+    const name = postmanName(source);
+    if (name) return `{{${name}}}`;
+    const what = source.kind === 'generated' ? tagLabel(source, () => undefined) : 'From response';
+    const subject = `${owner} (${what})`;
+    if (!warnings[DYNAMIC_EXPORTED_EMPTY]?.includes(subject)) {
+      addWarning(warnings, DYNAMIC_EXPORTED_EMPTY, subject);
+    }
+    return '';
+  });
+}
 
 /** A dynamic variable becomes its Postman dynamic variable, or empty with a warning. */
 function exportVariableValue(v: Variable, owner: string, warnings: Warnings): string {
   const { source } = v;
-  if (!source) return v.value;
-  if (source.kind === 'generated') {
-    const isoNow =
-      source.generator === 'datetime' && !source.format && source.utc !== false && !source.offset;
-    // Postman's $randomInt is 0–1000, the integer generator's default range.
-    const defaultInt =
-      source.generator === 'integer' &&
-      (source.min ?? DEFAULT_INTEGER_RANGE.min) === 0 &&
-      (source.max ?? DEFAULT_INTEGER_RANGE.max) === 1000;
-    const name = isoNow
-      ? '$isoTimestamp'
-      : defaultInt
-        ? '$randomInt'
-        : POSTMAN_GENERATORS[source.generator];
-    if (name) return `{{${name}}}`;
-  }
+  if (!source) return exportTags(v.value, `${owner}: ${v.key}`, warnings);
+  const name = postmanName(source);
+  if (name) return `{{${name}}}`;
   addWarning(warnings, DYNAMIC_EXPORTED_EMPTY, `${owner}: ${v.key}`);
   return '';
 }

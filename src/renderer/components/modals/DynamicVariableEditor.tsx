@@ -60,12 +60,15 @@ function IntInput({
 export function DynamicVariableEditor({
   variable,
   projectId,
+  inline = false,
   onChange,
   onClose,
 }: {
   variable: Variable & { source: VariableSource };
   /** Project variables use requests of this project only; null: any project (environments). */
   projectId: Id | null;
+  /** A tag inside a request, not a variable. */
+  inline?: boolean;
   onChange: (source: VariableSource) => void;
   onClose: () => void;
 }) {
@@ -90,7 +93,7 @@ export function DynamicVariableEditor({
 
   return (
     <Modal
-      title={`${source.kind === 'generated' ? 'Generated' : 'From response'}: ${variable.key || 'variable'}`}
+      title={`${source.kind === 'generated' ? 'Generated' : 'From response'}: ${variable.key || (inline ? 'inline value' : 'variable')}`}
       onClose={onClose}
       testId="dynamic-editor"
       footer={
@@ -118,7 +121,7 @@ export function DynamicVariableEditor({
       }
     >
       {source.kind === 'generated' ? (
-        <GeneratedFields source={source} onChange={onChange} />
+        <GeneratedFields source={source} inline={inline} onChange={onChange} />
       ) : (
         <ResponseFields source={source} projectId={projectId} onChange={onChange} />
       )}
@@ -146,9 +149,11 @@ function Row({
 
 function GeneratedFields({
   source,
+  inline,
   onChange,
 }: {
   source: GeneratedSource;
+  inline: boolean;
   onChange: (source: GeneratedSource) => void;
 }) {
   const set = (patch: Partial<GeneratedSource>): void => {
@@ -181,6 +186,7 @@ function GeneratedFields({
               id="dynamic-format"
               data-testid="dynamic-format"
               placeholder="ISO 8601"
+              maxLength={200}
               value={source.format ?? ''}
               onChange={(e) => {
                 set({ format: e.target.value });
@@ -253,7 +259,9 @@ function GeneratedFields({
         </>
       )}
       <p className="hint span-all">
-        A new value is generated for every send; each use in one send gets the same value.
+        {inline
+          ? 'A new value is generated for every use. To use the same value twice in one send, define an environment or project variable instead.'
+          : 'A new value is generated for every send; each use in one send gets the same value.'}
       </p>
     </div>
   );
@@ -327,6 +335,7 @@ function ResponseFields({
           id="dynamic-path"
           data-testid="dynamic-path"
           placeholder={source.from === 'body' ? '$.id' : 'X-Request-Id'}
+          maxLength={1000}
           value={source.path}
           onChange={(e) => {
             set({ path: e.target.value });

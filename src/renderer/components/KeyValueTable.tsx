@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import type { KeyValue } from '../../shared/models';
+import type { Id, KeyValue } from '../../shared/models';
+import { SingleLineInput } from './editor/SingleLineInput';
 import { useRowReorder } from './row-reorder';
 
 /** What every row needs; multipart fields add a `kind`. */
@@ -11,6 +12,8 @@ interface KeyRow {
 }
 
 interface KeyValueTableProps<T extends KeyRow> {
+  /** Whose variables and requests keys and values can use. */
+  projectId: Id | undefined;
   rows: T[];
   onChange: (rows: T[]) => void;
   /** Prefix for data-testid attributes, e.g. `params` → `params-row-0-key`. */
@@ -30,6 +33,7 @@ const BLANK: KeyValue = { key: '', value: '', enabled: true };
  * one; rows reorder by dragging the handle or with Alt+ArrowUp/Down.
  */
 export function KeyValueTable<T extends KeyRow = KeyValue>({
+  projectId,
   rows,
   onChange,
   testId,
@@ -92,14 +96,17 @@ export function KeyValueTable<T extends KeyRow = KeyValue>({
                 )}
               </td>
               <td>
-                <input
+                {/* ponytail: two editors per row cost about 5 ms per row when the table opens;
+                    mount them on focus if big tables matter. */}
+                <SingleLineInput
+                  projectId={projectId}
                   className="kv-input mono"
                   value={row.key}
                   placeholder={isBlank ? `New ${keyPlaceholder.toLowerCase()}` : keyPlaceholder}
-                  aria-label={keyPlaceholder}
-                  data-testid={`${id}-key`}
-                  onChange={(e) => {
-                    edit(i, { key: e.target.value } as Partial<T>);
+                  label={keyPlaceholder}
+                  testId={`${id}-key`}
+                  onChange={(key) => {
+                    edit(i, { key } as Partial<T>);
                   }}
                 />
               </td>
@@ -113,14 +120,15 @@ export function KeyValueTable<T extends KeyRow = KeyValue>({
                     id,
                   )
                 ) : (
-                  <input
+                  <SingleLineInput
+                    projectId={projectId}
                     className="kv-input mono"
                     value={row.value}
                     placeholder={valuePlaceholder}
-                    aria-label={valuePlaceholder}
-                    data-testid={`${id}-value`}
-                    onChange={(e) => {
-                      edit(i, { value: e.target.value } as Partial<T>);
+                    label={valuePlaceholder}
+                    testId={`${id}-value`}
+                    onChange={(value) => {
+                      edit(i, { value } as Partial<T>);
                     }}
                   />
                 )}

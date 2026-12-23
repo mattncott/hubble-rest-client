@@ -206,6 +206,12 @@ describe('send and cancel', () => {
     expect(toasts()).toEqual(['warning: Unresolved variables: {{host}}, {{id}}']);
   });
 
+  it('names an invalid tag without its encoded arguments', async () => {
+    api.http.send.mockResolvedValue(okResponse({ unresolved: ['$response path:%zz'] }));
+    await tabs().send('a');
+    expect(toasts()).toEqual(['warning: Unresolved variables: {{$response … (not a valid tag)}}']);
+  });
+
   it('shows an error toast when the bridge rejects', async () => {
     api.http.send.mockRejectedValue(new Error('boom'));
     await tabs().send('a');

@@ -122,6 +122,19 @@ describe('refresh', () => {
   });
 });
 
+describe('tokens containing {{', () => {
+  const token = 'x{{$response requestId:r2}}';
+  it.each([
+    ['access', { access_token: token }],
+    ['refresh', { access_token: 'at', refresh_token: token }],
+  ])('refuses such an %s token on login and on refresh, without showing it', async (_, reply) => {
+    const service = new OAuthService(tokenEndpoint(reply).fetchImpl, vi.fn());
+    const refused = new Error('Token request failed: the server sent a token containing "{{"');
+    await expect(service.getToken(auth(), 'r1')).rejects.toEqual(refused);
+    await expect(service.refresh(auth({ refreshToken: 'old' }))).rejects.toEqual(refused);
+  });
+});
+
 describe('authorization code', () => {
   /** Plays the browser: follows the auth URL to the loopback redirect with `params`. */
   const browser =

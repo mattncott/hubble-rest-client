@@ -121,6 +121,39 @@ describe('UrlBar: URL ↔ params sync', () => {
   });
 });
 
+describe('UrlBar: inline tags', () => {
+  const chip = () => screen.getByTestId('tag-chip');
+
+  it('edits a tag in the settings dialog and tests it as this request', async () => {
+    start({ url: 'http://a/{{$response}}/x' });
+    expect(chip().className).toContain('cm-var-missing');
+    fireEvent.click(chip());
+    fireEvent.change(screen.getByTestId('dynamic-request'), { target: { value: 'r1' } });
+    fireEvent.change(screen.getByTestId('dynamic-path'), { target: { value: '$.a?b&c=d' } });
+    expect(latest.url).toBe('http://a/{{$response requestId:r1 path:%24.a%3Fb%26c%3Dd}}/x');
+    expect(latest.params).toEqual([]);
+    expect(chip().textContent).toBe('Response ⇒ Request → $.a?b&c=d');
+    fireEvent.click(screen.getByTestId('dynamic-test'));
+    expect((await screen.findByTestId('dynamic-test-result')).textContent).toBe('tested');
+    expect(api.vars.test.mock.lastCall?.[0]).toMatchObject({
+      projectId: 'p1',
+      variable: { key: '', source: { requestId: 'r1' } },
+    });
+    fireEvent.click(screen.getByTestId('dynamic-done'));
+    expect(screen.queryByTestId('dynamic-editor')).toBeNull();
+  });
+
+  it('closes the dialog when the tag is gone, and says how inline values repeat', () => {
+    const view = start({ url: 'http://a/{{$uuid}}' });
+    fireEvent.click(chip());
+    expect(screen.getByTestId('dynamic-editor').textContent).toContain(
+      'A new value is generated for every use.',
+    );
+    setEditorText(view, 'http://a/');
+    expect(screen.queryByTestId('dynamic-editor')).toBeNull();
+  });
+});
+
 describe('UrlBar: method picker', () => {
   it('picks a standard method from the menu', () => {
     start();

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { unresolvedLabel } from '../../shared/inline';
 import type {
   HistoryEntry,
   Id,
@@ -222,7 +223,7 @@ export const useTabs = create<TabsState>()((set, get) => {
               .getState()
               .toast(
                 'warning',
-                `Unresolved variables: ${response.unresolved.map((n) => `{{${n}}}`).join(', ')}`,
+                `Unresolved variables: ${response.unresolved.map((n) => `{{${unresolvedLabel(n, (id) => findRequest(project.items, id)?.name)}}}`).join(', ')}`,
               );
           }
           if (copyCurl) await copyText(response.curl, response.curlError ?? response.error);

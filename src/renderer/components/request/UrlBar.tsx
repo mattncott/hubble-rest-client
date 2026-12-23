@@ -1,14 +1,10 @@
-import { EditorState, Prec } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
-import CodeMirror from '@uiw/react-codemirror';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { METHOD_PATTERN } from '../../../shared/constants';
 import { STANDARD_METHODS, type RequestDefinition } from '../../../shared/models';
 import { buildUrl, mergeParams, splitUrl } from '../../../shared/url';
-import { useVariableExtension, useVariableScopes } from '../../hooks/useVariables';
 import { copyAsCurl, useTabs } from '../../stores/tabs-store';
 import { useUi } from '../../stores/ui-store';
-import { editorTheme } from '../editor/codemirror';
+import { SingleLineInput } from '../editor/SingleLineInput';
 import { Menu } from '../Menu';
 import { MethodBadge } from '../MethodBadge';
 
@@ -28,8 +24,7 @@ export function UrlBar({ projectId, request, onChange }: UrlBarProps) {
   const sending = useTabs((s) => Boolean(s.sending[request.id]));
   const { send, cancel } = useTabs.getState();
   const focusRequest = useUi((s) => s.urlFocusRequest);
-  const { extension, onCreateEditor } = useVariableExtension(useVariableScopes(projectId));
-  const viewRef = useRef<EditorView | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [sendMenu, setSendMenu] = useState<{ x: number; y: number } | null>(null);
   const [customMethod, setCustomMethod] = useState<string | null>(null);
@@ -40,40 +35,8 @@ export function UrlBar({ projectId, request, onChange }: UrlBarProps) {
   if (normalize(text) !== derived) setText(derived);
 
   useEffect(() => {
-    if (focusRequest > 0) viewRef.current?.focus();
+    if (focusRequest > 0) boxRef.current?.querySelector<HTMLElement>('.cm-content')?.focus();
   }, [focusRequest]);
-
-  const extensions = useMemo(
-    () => [
-      editorTheme,
-      extension,
-      // Single line: drop newlines from typing and pasting.
-      EditorState.transactionFilter.of((tr) => (tr.newDoc.lines > 1 ? [] : tr)),
-      EditorView.domEventHandlers({
-        paste(event, view) {
-          const pasted = event.clipboardData?.getData('text/plain');
-          if (pasted === undefined) return false;
-          event.preventDefault();
-          view.dispatch(view.state.replaceSelection(pasted.replace(/\s*[\r\n]+\s*/g, '')));
-          return true;
-        },
-      }),
-      Prec.low(
-        keymap.of([
-          {
-            key: 'Enter',
-            run: () => {
-              const { activeId, send: sendActive } = useTabs.getState();
-              if (activeId) void sendActive(activeId);
-              return true;
-            },
-          },
-        ]),
-      ),
-      EditorView.contentAttributes.of({ 'aria-label': 'Request URL', 'data-testid': 'url-input' }),
-    ],
-    [extension],
-  );
 
   const onText = (value: string): void => {
     setText(value);
@@ -89,7 +52,7 @@ export function UrlBar({ projectId, request, onChange }: UrlBarProps) {
 
   return (
     <div className="url-row">
-      <div className="url-box">
+      <div className="url-box" ref={boxRef}>
         {customMethod === null ? (
           <button
             className="method-button"
@@ -120,18 +83,19 @@ export function UrlBar({ projectId, request, onChange }: UrlBarProps) {
             }}
           />
         )}
-        <CodeMirror
+        <SingleLineInput
           className="url-editor"
+          unwrapPaste
+          projectId={projectId}
           value={text}
           onChange={onText}
-          extensions={extensions}
-          basicSetup={false}
-          theme="none"
-          placeholder="https://api.example.com/resource or {{base_url}}/path"
-          onCreateEditor={(view) => {
-            viewRef.current = view;
-            onCreateEditor(view);
+          onEnter={() => {
+            const { activeId, send: sendActive } = useTabs.getState();
+            if (activeId) void sendActive(activeId);
           }}
+          label="Request URL"
+          testId="url-input"
+          placeholder="https://api.example.com/resource or {{base_url}}/path"
         />
       </div>
       {sending ? (

@@ -37,7 +37,12 @@ test('send with Basic auth', async ({ window: page, server }) => {
   await page.getByTestId('auth-type').selectOption('basic');
   await page.getByTestId('auth-username').fill('ada');
   await page.getByTestId('auth-password').fill('secret');
-  await expect(page.getByTestId('auth-password')).toHaveAttribute('type', 'password');
+  // Hidden like a password input, until Show.
+  await expect(page.getByTestId('auth-password')).toHaveCSS('-webkit-text-security', 'disc');
+  await page.getByTestId('auth-password-toggle').click();
+  await expect(page.getByTestId('auth-password')).toHaveCSS('-webkit-text-security', 'none');
+  await page.getByTestId('auth-password-toggle').click();
+  await expect(page.getByTestId('auth-password')).toHaveCSS('-webkit-text-security', 'disc');
 
   await page.getByTestId('send-button').click();
   await expect(preview(page)).toContainText(
@@ -86,8 +91,8 @@ test('reorder header and param rows with the keyboard', async ({ window: page, s
   await page.getByTestId('headers-row-1-key').fill('X-Second');
 
   await page.getByTestId('headers-row-1-key').press('Alt+ArrowUp');
-  await expect(page.getByTestId('headers-row-0-key')).toHaveValue('X-Second');
-  await expect(page.getByTestId('headers-row-1-key')).toHaveValue('X-First');
+  await expect(page.getByTestId('headers-row-0-key')).toHaveText('X-Second');
+  await expect(page.getByTestId('headers-row-1-key')).toHaveText('X-First');
   await expect(page.getByTestId('headers-row-0-key')).toBeFocused();
 
   // Params reorder rewrites the URL's query too.

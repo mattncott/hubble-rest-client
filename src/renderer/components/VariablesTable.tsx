@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { sourceSummary, type VariableKind } from '../../shared/dynamic';
+import { DEFAULT_RESPONSE_SOURCE } from '../../shared/inline';
 import type { Id, Variable, VariableSource } from '../../shared/models';
 import { requestName } from '../hooks/useVariables';
 import { useWorkspace } from '../stores/workspace-store';
@@ -11,18 +12,7 @@ const BLANK: Variable = { key: '', value: '', secret: false, enabled: true };
 /** The source a variable gets when its kind is switched (none for static). */
 function newSource(kind: VariableKind): VariableSource | undefined {
   if (kind === 'generated') return { kind: 'generated', generator: 'uuid' };
-  if (kind === 'response') {
-    return {
-      kind: 'response',
-      requestId: '',
-      from: 'body',
-      path: '$',
-      policy: 'expired',
-      maxAge: 5,
-      maxAgeUnit: 'minutes',
-    };
-  }
-  return undefined;
+  return kind === 'response' ? DEFAULT_RESPONSE_SOURCE : undefined;
 }
 
 /** The variable with another source (or none), keeping its static value. */

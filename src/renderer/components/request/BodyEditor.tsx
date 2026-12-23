@@ -5,9 +5,10 @@ import CodeMirror from '@uiw/react-codemirror';
 import { useMemo } from 'react';
 import type { Body, MultipartField, RawLanguage, RequestDefinition } from '../../../shared/models';
 import { api, errorText } from '../../api';
-import { useVariableExtension, useVariableScopes } from '../../hooks/useVariables';
+import { useVariableExtension } from '../../hooks/useVariables';
 import { useUi } from '../../stores/ui-store';
 import { editorTheme, highlighting, jsonLinter } from '../editor/codemirror';
+import { SingleLineInput } from '../editor/SingleLineInput';
 import { beautifyJson, findJsonError } from '../editor/json';
 import { KeyValueTable } from '../KeyValueTable';
 
@@ -208,6 +209,7 @@ export function BodyEditor({ projectId, request, onChange }: BodyEditorProps) {
       {body.type === 'form-urlencoded' && (
         <div className="table-scroll">
           <KeyValueTable
+            projectId={projectId}
             rows={body.fields}
             testId="form"
             keyPlaceholder="Field"
@@ -220,6 +222,7 @@ export function BodyEditor({ projectId, request, onChange }: BodyEditorProps) {
       {body.type === 'multipart' && (
         <div className="table-scroll">
           <KeyValueTable<MultipartField>
+            projectId={projectId}
             rows={body.fields}
             testId="multipart"
             keyPlaceholder="Field"
@@ -242,14 +245,15 @@ export function BodyEditor({ projectId, request, onChange }: BodyEditorProps) {
                   <option value="file">File</option>
                 </select>
                 {row.kind === 'text' ? (
-                  <input
+                  <SingleLineInput
+                    projectId={projectId}
                     className="kv-input mono"
                     value={row.value}
                     placeholder="Value"
-                    aria-label="Value"
-                    data-testid={`${id}-value`}
-                    onChange={(e) => {
-                      edit({ value: e.target.value });
+                    label="Value"
+                    testId={`${id}-value`}
+                    onChange={(value) => {
+                      edit({ value });
                     }}
                   />
                 ) : (
@@ -297,7 +301,7 @@ function BodyCode({
   value: string;
   onChange: (text: string) => void;
 }) {
-  const { extension, onCreateEditor } = useVariableExtension(useVariableScopes(projectId));
+  const { extension, onCreateEditor, dialog } = useVariableExtension(projectId);
   const extensions = useMemo(
     () => [
       editorTheme,
@@ -310,17 +314,20 @@ function BodyCode({
     [extension, language],
   );
   return (
-    <CodeMirror
-      className="code-editor"
-      data-testid={testId}
-      value={value}
-      height="100%"
-      theme="none"
-      extensions={extensions}
-      onCreateEditor={onCreateEditor}
-      basicSetup={{ highlightActiveLine: false, autocompletion: false }}
-      onChange={onChange}
-    />
+    <>
+      <CodeMirror
+        className="code-editor"
+        data-testid={testId}
+        value={value}
+        height="100%"
+        theme="none"
+        extensions={extensions}
+        onCreateEditor={onCreateEditor}
+        basicSetup={{ highlightActiveLine: false, autocompletion: false }}
+        onChange={onChange}
+      />
+      {dialog}
+    </>
   );
 }
 

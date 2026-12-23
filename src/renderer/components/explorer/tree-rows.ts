@@ -1,4 +1,6 @@
+import { friendlyText } from '../../../shared/inline';
 import type { Id, Project, TreeItem } from '../../../shared/models';
+import { findRequest } from '../../../shared/tree';
 
 export interface TreeRow {
   kind: 'project' | 'folder' | 'request';
@@ -13,10 +15,14 @@ export interface TreeRow {
   hasChildren: boolean;
 }
 
-function matches(item: TreeItem, filter: string): boolean {
+/** `filter` is lower-case; a URL's inline tags are searched by the words they show. */
+function matches(item: TreeItem, filter: string, inProject: TreeItem[]): boolean {
   if (item.name.toLowerCase().includes(filter)) return true;
-  if (item.kind === 'request') return item.url.toLowerCase().includes(filter);
-  return item.items.some((child) => matches(child, filter));
+  if (item.kind === 'request')
+    return friendlyText(item.url, (id) => findRequest(inProject, id)?.name)
+      .toLowerCase()
+      .includes(filter);
+  return item.items.some((child) => matches(child, filter, inProject));
 }
 
 /**
@@ -31,9 +37,10 @@ export function buildTreeRows(
   const filter = rawFilter.trim().toLowerCase();
   const rows: TreeRow[] = [];
 
-  const walk = (items: TreeItem[], projectId: Id, parentId: Id | null, depth: number): void => {
+  const walk = (items: TreeItem[], project: Project, parentId: Id | null, depth: number): void => {
+    const projectId = project.id;
     for (const item of items) {
-      if (filter && !matches(item, filter)) continue;
+      if (filter && !matches(item, filter, project.items)) continue;
       if (item.kind === 'request') {
         rows.push({
           kind: 'request',
@@ -59,7 +66,7 @@ export function buildTreeRows(
         expanded: open,
         hasChildren: item.items.length > 0,
       });
-      if (open) walk(item.items, projectId, item.id, depth + 1);
+      if (open) walk(item.items, project, item.id, depth + 1);
     }
   };
 
@@ -67,7 +74,7 @@ export function buildTreeRows(
     const visible =
       !filter ||
       project.name.toLowerCase().includes(filter) ||
-      project.items.some((i) => matches(i, filter));
+      project.items.some((i) => matches(i, filter, project.items));
     if (!visible) continue;
     const open = filter !== '' || expanded[project.id] === true;
     rows.push({
@@ -80,7 +87,7 @@ export function buildTreeRows(
       expanded: open,
       hasChildren: project.items.length > 0,
     });
-    if (open) walk(project.items, project.id, null, 1);
+    if (open) walk(project.items, project, null, 1);
   }
   return rows;
 }

@@ -67,11 +67,17 @@ jobs:
         # this job.
         run: gh pr view "$PR" --json title --jq .title | npx --no -- commitlint
 
-  # Merges Dependabot's updates (any semver level) once every check has passed.
+  # Merges Dependabot's updates (any semver level) once every check has passed. --admin skips the
+  # review the main ruleset asks for, so it must only ever merge what Dependabot itself pushed:
+  # the actor check stops a commit someone else adds to its branch, and --match-head-commit
+  # stops one pushed after these checks ran.
   dependabot-merge:
     needs: [checks, codeql, package]
     # package may be skipped (no packaging changes); merge unless something failed.
-    if: ${{ !failure() && !cancelled() && github.event.pull_request.user.login == 'dependabot[bot]' }}
+    if: >-
+      ${{ !failure() && !cancelled()
+      && github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.actor == 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     steps:
       - name: Squash-merge
@@ -80,4 +86,5 @@ jobs:
           # with GITHUB_TOKEN would not start the main workflow (checks + release-please).
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --squash --delete-branch "$PR_URL"
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge --admin --squash --delete-branch --match-head-commit "$HEAD_SHA" "$PR_URL"

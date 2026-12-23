@@ -10,6 +10,19 @@ updates:
         patterns: ['@codemirror/*', '@lezer/*', '@uiw/*']
       lint:
         patterns: ['eslint*', '@eslint/*', 'typescript-eslint', 'prettier']
+    # Updates the toolchain cannot take yet. Remove an entry once its reason is gone.
+    ignore:
+      # eslint-plugin-react supports ESLint 9 at most.
+      - dependency-name: eslint
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@eslint/js'
+        update-types: ['version-update:semver-major']
+      # typescript-eslint needs TypeScript below 6.1.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      # Must match the Node version Electron bundles (24).
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     commit-message:
       prefix: fix
       include: scope

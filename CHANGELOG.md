@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0](https://github.com/mattncott/hubble-rest-client/compare/v0.2.0...v0.3.0) (2026-12-23)
+
+
+### Features
+
+* inline generated values and request chaining in any request field ([#21](https://github.com/mattncott/hubble-rest-client/issues/21)) ([4f9eaba](https://github.com/mattncott/hubble-rest-client/commit/4f9eabac3224b4c1abddba80c56c4150d13d38e6))
+
+
+### Bug Fixes
+
+* **deps-dev:** bump @types/react from 19.3.3 to 19.3.4 ([#19](https://github.com/mattncott/hubble-rest-client/issues/19)) ([0dba90a](https://github.com/mattncott/hubble-rest-client/commit/0dba90afadc6e0da269bc6844085938a4c3e8161))
+* **deps-dev:** bump @uiw/react-codemirror from 4.25.14 to 4.25.15 in the codemirror group ([#24](https://github.com/mattncott/hubble-rest-client/issues/24)) ([7c37ee3](https://github.com/mattncott/hubble-rest-client/commit/7c37ee3de1b1d413df47dba1b30cfaeaac376710))
+* **deps-dev:** bump typescript-eslint from 8.75.0 to 8.76.0 in the lint group ([#25](https://github.com/mattncott/hubble-rest-client/issues/25)) ([c603cbe](https://github.com/mattncott/hubble-rest-client/commit/c603cbeefc58723053f1b9f97353ed7a0fa6e376))
+* **deps-dev:** bump vite from 8.4.3 to 8.4.4 ([#20](https://github.com/mattncott/hubble-rest-client/issues/20)) ([015899b](https://github.com/mattncott/hubble-rest-client/commit/015899b192ca33c98552ff72c329c86198393503))
+
 ## [0.2.0](https://github.com/mattncott/hubble-rest-client/compare/v0.1.1...v0.2.0) (2026-12-16)
 
 

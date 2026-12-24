@@ -34,7 +34,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         with:
           # A PAT (README: After git init). Releases and PRs made with GITHUB_TOKEN do not
           # start workflows, so release.yml and the release PR's checks would never run.

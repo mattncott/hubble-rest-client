@@ -88,3 +88,24 @@ test('an edit made just before closing the window is saved', async ({
   const saved = await Promise.all(files.map((f) => readFile(join(projectsDir, f), 'utf8')));
   expect(saved.join('\n')).toContain(url);
 });
+
+test('quitting exits even when the bounds are already saved', async ({ app, window: page }) => {
+  await expect(page.getByTestId('explorer')).toBeVisible();
+  const child = app.process();
+  const exited = new Promise<boolean>((resolve) => {
+    child.once('exit', () => {
+      resolve(true);
+    });
+    setTimeout(resolve, 10_000, false);
+  });
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    // No bounds save on close, as if it had already finished when will-quit runs.
+    for (const win of BrowserWindow.getAllWindows()) win.removeAllListeners('close');
+    setTimeout(() => {
+      electronApp.quit();
+    }, 0);
+  });
+  const quit = await exited;
+  if (!quit) child.kill('SIGKILL'); // Or the fixture would wait for it too.
+  expect(quit).toBe(true);
+});

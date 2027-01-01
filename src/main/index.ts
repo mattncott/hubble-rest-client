@@ -42,8 +42,12 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     const timeout = new Promise((resolve) => setTimeout(resolve, SAVE_WAIT_MS));
     void Promise.race([savingBounds, timeout]).finally(() => {
-      saved = true;
-      app.quit();
+      // In a new task: with the save already done this runs while Electron is still inside the
+      // cancelled quit, where another app.quit() is ignored and the app would never exit.
+      setImmediate(() => {
+        saved = true;
+        app.quit();
+      });
     });
   });
   app.whenReady().then(start, (err: unknown) => {
